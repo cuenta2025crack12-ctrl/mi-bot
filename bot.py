@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 26.0 - Fix error 'titulo' + Lógica robusta para Fotos/Videos/Animadas
+Versión 26.1 - Fix filtros, seguridad, nombre persistente y caché BIN
 """
 
 import re
@@ -14,6 +14,7 @@ import subprocess
 import shutil
 import threading
 import asyncio
+import requests
 from datetime import datetime, timedelta
 from flask import Flask
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
@@ -21,7 +22,10 @@ from telegram.ext import Application, CommandHandler, MessageHandler, filters, C
 from telegram.request import HTTPXRequest
 
 # ============ CONFIGURACIÓN ============
-TOKEN = os.environ.get("TELEGRAM_TOKEN", "8909444338:AAGCyNDfa3HpxCFGwuqMR_I19pyopjOKLXg")
+TOKEN = os.environ.get("TELEGRAM_TOKEN")
+if not TOKEN:
+    raise ValueError("❌ Falta la variable de entorno TELEGRAM_TOKEN en Render")
+
 START_IMAGE = "https://i.imgur.com/RHvnM05.jpg"
 OWNER_ID = 6073662581 
 ADMIN_IDS = [6073662581] 
@@ -53,6 +57,7 @@ def init_db():
     c.execute('''CREATE TABLE IF NOT EXISTS lives_guardadas (id INTEGER PRIMARY KEY AUTOINCREMENT, tarjeta TEXT, usuario_id INTEGER, fecha TEXT)''')
     c.execute('''CREATE TABLE IF NOT EXISTS config (clave TEXT PRIMARY KEY, valor TEXT)''')
     c.execute('''CREATE TABLE IF NOT EXISTS rate_limit (usuario_id INTEGER, timestamp REAL)''')
+    c.execute('''CREATE TABLE IF NOT EXISTS bin_cache (bin TEXT PRIMARY KEY, info TEXT, fecha_actualizacion TEXT)''') # NUEVA TABLA
     conn.commit(); conn.close()
 
 def obtener_nombre():
@@ -115,15 +120,51 @@ def obtener_lives(usuario_id):
     conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
     c.execute("SELECT tarjeta FROM lives_guardadas WHERE usuario_id = ?", (usuario_id,)); res = c.fetchall(); conn.close(); return res
 
-# ============ ANTI-SPAM ============
-def check_rate_limit(usuario_id):
+# ============ CACHÉ BIN (NUEVO) ============
+def consultar_bin(bin_number):
+    bin_number = limpiar_numero(bin_number)[:6]
+    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+    c.execute("SELECT info, fecha_actualizacion FROM bin_cache WHERE bin = ?", (bin_number,))
+    resultado = c.fetchone()
+    
+    if resultado:
+        info_json, fecha = resultado
+        fecha_cache = datetime.fromisoformat(fecha)
+        if (datetime.now() - fecha_cache).days < 7:
+            conn.close()
+            return json.loads(info_json)
+
+    try:
+        url = f"https://lookup.binlist.net/{bin_number}"
+        response = requests.get(url, timeout=5)
+        if response.status_code == 200:
+            data = response.json()
+            info = {
+                'scheme': data.get('scheme', 'N/A'),
+                'type': data.get('type', 'N/A'),
+                'brand': data.get('brand', 'N/A'),
+                'bank': data.get('bank', {}).get('name', 'N/A'),
+                'country': data.get('country', {}).get('name', 'N/A'),
+                'emoji': data.get('country', {}).get('emoji', '🏳️')
+            }
+            c.execute("INSERT OR REPLACE INTO bin_cache (bin, info, fecha_actualizacion) VALUES (?, ?, ?)",
+                      (bin_number, json.dumps(info), datetime.now().isoformat()))
+            conn.commit(); conn.close()
+            return info
+        else:
+            conn.close(); return None
+    except:
+        conn.close(); return None
+
+# ============ ANTI-SPAM (MEJORADO) ============
+def check_rate_limit(usuario_id, limite=10): # ANTES ERA 3
     if usuario_id == OWNER_ID: return True 
     ahora = time.time()
     conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
     c.execute("DELETE FROM rate_limit WHERE timestamp < ?", (ahora - 60,))
     c.execute("SELECT COUNT(*) FROM rate_limit WHERE usuario_id = ?", (usuario_id,))
     intentos = c.fetchone()[0]
-    if intentos >= 3: conn.close(); return False 
+    if intentos >= limite: conn.close(); return False 
     c.execute("INSERT INTO rate_limit (usuario_id, timestamp) VALUES (?, ?)", (usuario_id, ahora))
     conn.commit(); conn.close(); return True 
 
@@ -241,18 +282,22 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     arg = "|".join(partes)
     ultimo_gen[user.id] = {"arg": arg, "cantidad": cantidad}
     
-    info_bin = {"scheme": "visa", "type": "debit", "brand": "classic", "bank": {"name": "Banco Agricola S.A."}, "country": {"name": "El Salvador", "emoji": "🇸🇻"}} if limpiar_numero(partes[0])[:6] == "411841" else None
+    # --- AQUI SE USA EL NUEVO CACHÉ DE BIN ---
+    bin_num = limpiar_numero(partes[0])[:6]
+    info_bin = consultar_bin(bin_num) 
+    
     tarjetas = generar_tarjetas(cantidad, partes[0], partes[1] if len(partes)>1 else None, partes[2] if len(partes)>2 else None, partes[3] if len(partes)>3 else None)
     
     brand = info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'
-    banco = info_bin.get('bank', {}).get('name', 'N/A').upper() if info_bin else 'N/A'
-    pais = info_bin.get('country', {}).get('name', 'N/A').upper() if info_bin else 'N/A'
+    banco = info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'
+    pais = info_bin.get('country', 'N/A').upper() if info_bin else 'N/A'
+    
     rango = "👤 Anónimo » VIP" if context.user_data.get('stealth') else get_rango(user.id, user.first_name)
     nombre_mostrar = "Anónimo" if context.user_data.get('stealth') else user.first_name
 
     texto = f"<a href='tg://user?id={user.id}'>{nombre_mostrar}</a>\n<code>.gen {arg}</code>\n⚡ <b>{NOMBRE_BOT} | CC Generator</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
     for t in tarjetas: texto += f"<code>{t}</code>\n"
-    texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {limpiar_numero(partes[0])[:6]}\n➤ <b>Info:</b> {brand}\n➤ <b>Issuer:</b> {banco}\n➤ <b>Country:</b> {pais}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {rango}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.3 ⛈"
+    texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {bin_num}\n➤ <b>Info:</b> {brand}\n➤ <b>Issuer:</b> {banco}\n➤ <b>Country:</b> {pais}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {rango}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.3 ⛈"
     kb = [[InlineKeyboardButton("⚙️ Re-Gen", callback_data='btn_regen', api_kwargs={"style": "primary"}), InlineKeyboardButton("!! Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"})]]
     await update.message.reply_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
 
@@ -313,7 +358,7 @@ async def setname_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     NOMBRE_BOT = " ".join(context.args); guardar_nombre(NOMBRE_BOT)
     await update.message.reply_text(f"✅ Nombre cambiado a: {NOMBRE_BOT}")
 
-# ============ DESCARGADOR INTELIGENTE (Fix Error 'titulo') ============
+# ============ DESCARGADOR INTELIGENTE ============
 async def down_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if not context.args: return await update.message.reply_text("❌ Uso: `.down <enlace>`")
@@ -322,38 +367,27 @@ async def down_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = await update.message.reply_text("⏳ Analizando enlace, extrayendo datos y descargando...")
     timestamp = int(time.time())
     
-    # Variables inicializadas por defecto para evitar NameError
     titulo = "Contenido de TikTok"
     descripcion = ""
     archivo_salida = None
     carpeta_salida = None
 
     try:
-        # 1. Intentar gallery-dl primero para fotos
         if "tiktok.com" in url:
             carpeta_salida = f"media_{user.id}_{timestamp}"
-            
             try:
                 comando = ["gallery-dl", "--dest", carpeta_salida, url]
                 subprocess.run(comando, check=True, capture_output=True, timeout=120)
                 
-                fotos = []
-                videos = []
-                otros = []
-                
+                fotos = []; videos = []; otros = []
                 for root, dirs, files in os.walk(carpeta_salida):
                     for file in files:
                         ruta = os.path.join(root, file)
-                        if file.endswith(('.jpg', '.jpeg', '.png')):
-                            fotos.append(ruta)
-                        elif file.endswith('.webp'):
-                            otros.append(ruta)
-                        elif file.endswith('.mp4'):
-                            videos.append(ruta)
-                        else:
-                            otros.append(ruta)
+                        if file.endswith(('.jpg', '.jpeg', '.png')): fotos.append(ruta)
+                        elif file.endswith('.webp'): otros.append(ruta)
+                        elif file.endswith('.mp4'): videos.append(ruta)
+                        else: otros.append(ruta)
                 
-                # Si hay fotos normales
                 if fotos:
                     if len(fotos) > 1:
                         media_group = []
@@ -363,11 +397,8 @@ async def down_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         await update.message.reply_media_group(media=media_group)
                     else:
                         await update.message.reply_photo(photo=open(fotos[0], 'rb'), caption=f"🖼️ <b>{titulo}</b>", parse_mode='HTML')
-                    
-                    await msg.delete()
-                    return
+                    await msg.delete(); return
                 
-                # Si hay animadas o webp
                 if otros:
                     for ruta_otro in otros:
                         archivo_gif = f"animado_{user.id}_{timestamp}.gif"
@@ -377,26 +408,15 @@ async def down_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             await update.message.reply_animation(animation=open(archivo_gif, 'rb'), caption=f"✨ <b>{titulo}</b>")
                             os.remove(archivo_gif)
                         except Exception as e: print(f"Error convirtiendo a GIF: {e}")
-                    
-                    await msg.delete()
-                    return
+                    await msg.delete(); return
 
-                if videos:
-                    archivo_salida = videos[0]
-                    
-            except Exception as e:
-                pass # Si falla gallery-dl, pasamos a yt-dlp
+                if videos: archivo_salida = videos[0]
+            except: pass
 
-        # 2. Lógica para Videos (si no se descargó nada como foto)
         if not archivo_salida or not os.path.exists(archivo_salida):
             archivo_salida = f"video_{user.id}_{timestamp}.mp4"
-            
-            # Intentar obtener metadatos (con try/except para que no falle si es null)
             try:
-                meta_json = subprocess.run(
-                    ["yt-dlp", "--impersonate", "chrome", "--dump-json", "--no-download", url],
-                    capture_output=True, text=True, timeout=30
-                )
+                meta_json = subprocess.run(["yt-dlp", "--impersonate", "chrome", "--dump-json", "--no-download", url], capture_output=True, text=True, timeout=30)
                 if meta_json.returncode == 0:
                     data = json.loads(meta_json.stdout)
                     titulo = data.get('title', 'Video de TikTok')
@@ -411,30 +431,26 @@ async def down_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             archivo_audio = f"audio_{user.id}_{timestamp}.mp3"
             archivo_arreglado = f"fixed_{archivo_salida}"
             comando_ffmpeg = ["ffmpeg", "-i", archivo_salida, "-vf", "fps=30", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-b:a", "192k", archivo_arreglado]
-            
             try:
                 subprocess.run(comando_ffmpeg, check=True, capture_output=True, timeout=60)
                 os.remove(archivo_salida); archivo_salida = archivo_arreglado
-            except Exception as e: print(f"No se pudo convertir a CFR: {e}")
+            except: pass
 
             comando_extraer_audio = ["ffmpeg", "-i", archivo_salida, "-q:a", "0", "-map", "a", archivo_audio]
             try: subprocess.run(comando_extraer_audio, check=True, capture_output=True, timeout=60)
-            except Exception as e: print(f"No se pudo extraer el audio: {e}")
+            except: pass
 
             caption_final = f"🎬 <b>{titulo}</b>"
             if descripcion: caption_final += f"\n\n📝 {descripcion}"
             caption_final += f"\n\n〰️ Req By: {user.first_name}"
             
             await update.message.reply_video(video=open(archivo_salida, 'rb'), caption=caption_final, parse_mode='HTML')
-            
             if os.path.exists(archivo_audio):
                 await update.message.reply_audio(audio=open(archivo_audio, 'rb'), caption=f"🎵 Audio extraído: {titulo[:50]}...")
                 os.remove(archivo_audio)
-            
             os.remove(archivo_salida); await msg.delete()
         else: 
             await msg.edit_text("❌ No se pudo descargar el contenido.")
-                
     except subprocess.TimeoutExpired: 
         await msg.edit_text("❌ El archivo es muy grande o la conexión es lenta.")
     except Exception as e: 
@@ -448,12 +464,13 @@ async def bin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if not context.args: return await update.message.reply_text("❌ Uso: `.bin 411841...`")
     bin_num = limpiar_numero(context.args[0])[:6]
-    info = {"scheme": "visa", "type": "debit", "brand": "classic", "bank": {"name": "Banco Agricola S.A."}, "country": {"name": "El Salvador", "emoji": "🇸🇻"}} if bin_num == "411841" else None
+    # --- AQUI SE USA EL NUEVO CACHÉ DE BIN ---
+    info = consultar_bin(bin_num)
     brand = info.get('scheme', 'N/A').upper() if info else 'N/A'
     tipo = info.get('type', 'N/A').upper() if info else 'N/A'
-    banco = info.get('bank', {}).get('name', 'N/A').upper() if info else 'N/A'
-    pais = info.get('country', {}).get('name', 'N/A').upper() if info else 'N/A'
-    bandera = info.get('country', {}).get('emoji', '🏳️') if info else '🏳️'
+    banco = info.get('bank', 'N/A').upper() if info else 'N/A'
+    pais = info.get('country', 'N/A').upper() if info else 'N/A'
+    bandera = info.get('emoji', '🏳️') if info else '🏳️'
     texto = f"<a href='tg://user?id={user.id}'>{user.first_name}</a>\n<code>.bin {bin_num}</code>\n⚡ <b>{NOMBRE_BOT} | BIN Lookup</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>BIN:</b> {bin_num}\n➤ <b>Info:</b> {brand} - {tipo}\n➤ <b>Issuer:</b> {banco}\n➤ <b>Country:</b> {pais} {bandera}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.3 ⛈"
     await update.message.reply_text(texto, parse_mode='HTML')
 
@@ -557,7 +574,7 @@ async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ============ MANEJADOR DE BOTONES ============
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query; await query.answer()
-    user = update.effective_user
+    user = query.from_user # --- MEJORA: Usar query.from_user en lugar de update.effective_user ---
     
     if query.data == 'btn_regen_dir':
         codigo = ultima_dir.get(user.id)
@@ -568,12 +585,14 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not datos: return await query.message.reply_text("❌ Usa .gen primero.")
         partes = datos["arg"].split('|')
         tarjetas = generar_tarjetas(datos["cantidad"], partes[0], partes[1] if len(partes)>1 else None, partes[2] if len(partes)>2 else None, partes[3] if len(partes)>3 else None)
-        info_bin = {"scheme": "visa", "type": "debit", "brand": "classic", "bank": {"name": "Banco Agricola S.A."}, "country": {"name": "El Salvador", "emoji": "🇸🇻"}} if limpiar_numero(partes[0])[:6] == "411841" else None
+        info_bin = consultar_bin(limpiar_numero(partes[0])[:6])
         texto = f"<a href='tg://user?id={user.id}'>{user.first_name}</a>\n<code>.gen {datos['arg']}</code>\n⚡ <b>{NOMBRE_BOT} | CC Generator</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         for t in tarjetas: texto += f"<code>{t}</code>\n"
-        texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {limpiar_numero(partes[0])[:6]}\n➤ <b>Info:</b> {info_bin['scheme'].upper() if info_bin else 'N/A'}\n➤ <b>Issuer:</b> {info_bin['bank']['name'].upper() if info_bin else 'N/A'}\n➤ <b>Country:</b> {info_bin['country']['name'].upper() if info_bin else 'N/A'}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.3 ⛈"
+        texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {limpiar_numero(partes[0])[:6]}\n➤ <b>Info:</b> {info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Issuer:</b> {info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Country:</b> {info_bin.get('country', 'N/A').upper() if info_bin else 'N/A'}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.3 ⛈"
+        # --- MEJORA: Fallback si falla el edit_text ---
         try: await query.message.edit_text(texto, reply_markup=query.message.reply_markup, parse_mode='HTML')
-        except: pass
+        except: 
+            await query.message.reply_text(texto, parse_mode='HTML')
         
     elif query.data == 'owner_panel': await owner_panel(update, context)
     elif query.data == 'admin_broadcast':
@@ -690,9 +709,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     init_db()
     global NOMBRE_BOT
-    if obtener_nombre() == "Wuawuri Chk":
-        guardar_nombre("Sukuna Chk")
-    NOMBRE_BOT = "Sukuna Chk"
+    NOMBRE_BOT = obtener_nombre() # --- MEJORA: Cargar nombre persistente ---
+    if NOMBRE_BOT == "Wuawuri Chk":
+        NOMBRE_BOT = "Sukuna Chk"
+        guardar_nombre(NOMBRE_BOT)
     
     threading.Thread(target=run_web_server, daemon=True).start()
     
@@ -717,9 +737,10 @@ def main():
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.TEXT | filters.COMMAND & ~filters.COMMAND | filters.TEXT, handle_text))
+    # --- MEJORA: Handler corregido ---
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Render + Fix Fotos Animadas).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 26.1 - Corregida).")
     app.run_polling()
 
 if __name__ == "__main__":
