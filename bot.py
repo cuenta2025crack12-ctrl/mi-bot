@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 26.3 - Baneo de usuarios + Cola de descargas (Anti-colapso)
+Versión 26.4 - Fix asyncio worker (post_init)
 """
 
 import re
@@ -34,7 +34,7 @@ ultimo_gen = {}
 ultima_dir = {}
 NOMBRE_BOT = "Sukuna Chk"
 
-# ============ COLA DE DESCARGAS (NUEVO) ============
+# ============ COLA DE DESCARGAS ============
 cola_descargas = asyncio.Queue()
 
 # ============ SERVIDOR WEB PARA RENDER ============
@@ -106,7 +106,6 @@ def esta_baneado(uid):
     finally:
         if 'conn' in locals(): conn.close()
 
-# NUEVAS FUNCIONES DE BANEO
 def banear_usuario(uid, estado):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
@@ -441,7 +440,7 @@ async def setname_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     NOMBRE_BOT = " ".join(context.args); guardar_nombre(NOMBRE_BOT)
     await update.message.reply_text(f"✅ Nombre cambiado a: {NOMBRE_BOT}")
 
-# ============ COMANDOS DE BANEO (NUEVOS) ============
+# ============ COMANDOS DE BANEO ============
 async def ban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if not es_admin(user.id): return await update.message.reply_text("❌ Solo administradores.")
@@ -488,7 +487,6 @@ async def down_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     url = context.args[0]
     
-    # Enviar a la cola
     if cola_descargas.qsize() >= 3:
         return await update.message.reply_text("⏳ El servidor está ocupado. Intenta de nuevo en unos minutos.")
         
@@ -496,7 +494,7 @@ async def down_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await cola_descargas.put((update, context, url, user))
 
 async def ejecutar_descarga(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str, user):
-    """Función real de descarga (antes era el código de down_cmd)"""
+    """Función real de descarga"""
     msg = await update.message.reply_text("⏳ Procesando tu descarga...")
     timestamp = int(time.time())
     
@@ -867,6 +865,11 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'unban': await unban_cmd(update, context)
 
 # ============ ARRANQUE ============
+async def post_init(application: Application) -> None:
+    # Iniciamos el worker de descargas aquí, donde el bucle ya está corriendo
+    asyncio.create_task(descargar_worker())
+    print("✅ Worker de descargas iniciado.")
+
 def main():
     init_db()
     global NOMBRE_BOT
@@ -878,7 +881,8 @@ def main():
     threading.Thread(target=run_web_server, daemon=True).start()
     
     request = HTTPXRequest(connect_timeout=20.0, read_timeout=20.0)
-    app = Application.builder().token(TOKEN).request(request).build()
+    # MEJORA: Se agrega post_init para arrancar el worker correctamente
+    app = Application.builder().token(TOKEN).request(request).post_init(post_init).build()
     
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("cmds", cmds_cmd))
@@ -903,10 +907,7 @@ def main():
     # Handler de texto corregido
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    # Iniciar el Worker de descargas en segundo plano
-    asyncio.create_task(descargar_worker())
-    
-    print("🌸 Bot Sukuna Chk iniciado (Versión 26.3 - Baneo + Cola de descargas).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 26.4 - Fix worker).")
     try:
         app.run_polling()
     except Exception as e:
