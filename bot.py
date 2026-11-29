@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 26.6 - Estilo original + Luhn garantizado + 10 por defecto
+Versión 26.7 - Estilo original + Luhn garantizado + Fix Re-Gen en .gen
 """
 
 import re
@@ -333,7 +333,7 @@ async def ejecutar_generacion_dir(update: Update, context: ContextTypes.DEFAULT_
         if msg: await msg.edit_text(error_msg)
         else: await update.callback_query.message.reply_text(error_msg)
 
-# ============ GENERADOR MODO TURBO (ESTILO ORIGINAL) ============
+# ============ GENERADOR MODO TURBO ============
 async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
@@ -343,7 +343,6 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     arg_completo = " ".join(context.args).replace('/', '|')
     partes = arg_completo.split('|')
     
-    # Siempre 10 por defecto
     cantidad = 10
     if len(partes) >= 5 and partes[-1].isdigit():
         cantidad = int(partes[-1])
@@ -365,7 +364,6 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     rango = "👤 Anónimo » VIP" if context.user_data.get('stealth') else get_rango(user.id, user.first_name)
     nombre_mostrar = "Anónimo" if context.user_data.get('stealth') else user.first_name
 
-    # Estilo visual restaurado
     texto = f"<a href='tg://user?id={user.id}'>{nombre_mostrar}</a>\n<code>.gen {arg}</code>\n⚡ <b>{NOMBRE_BOT} | CC Generator</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
     
     for t in tarjetas: 
@@ -853,11 +851,28 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     if text.startswith('.'):
-        cmd = text[1:].split(' ')[0]
-        context.args = text[1:].split(' ')[1:]
-        if cmd == 'me': await me_cmd(update, context)
+        partes_texto = text[1:].split(' ')
+        cmd = partes_texto[0]
+        context.args = partes_texto[1:]
+        
+        # --- FIX PARA EL RE-GEN ---
+        if cmd == 'gen':
+            if context.args:
+                arg_completo = " ".join(context.args).replace('/', '|')
+                partes = arg_completo.split('|')
+                cantidad = 10
+                if len(partes) >= 5 and partes[-1].isdigit():
+                    cantidad = int(partes[-1])
+                    if cantidad > 50: cantidad = 50
+                    partes = partes[:-1]
+                arg = "|".join(partes)
+                # Guardar datos para el botón Re-Gen
+                ultimo_gen[update.effective_user.id] = {"arg": arg, "cantidad": cantidad}
+            await gen_cmd(update, context)
+        # --------------------------
+        
+        elif cmd == 'me': await me_cmd(update, context)
         elif cmd == 'bin': await bin_cmd(update, context)
-        elif cmd == 'gen': await gen_cmd(update, context)
         elif cmd == 'cmds': await cmds_cmd(update, context)
         elif cmd == 'start': await start_cmd(update, context)
         elif cmd == 'check_gratis': await check_gratis_cmd(update, context)
@@ -874,7 +889,6 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ============ ARRANQUE ============
 async def post_init(application: Application) -> None:
-    # Iniciamos el worker de descargas aquí, donde el bucle ya está corriendo
     asyncio.create_task(descargar_worker())
     print("✅ Worker de descargas iniciado.")
 
@@ -889,7 +903,6 @@ def main():
     threading.Thread(target=run_web_server, daemon=True).start()
     
     request = HTTPXRequest(connect_timeout=20.0, read_timeout=20.0)
-    # Se agrega post_init para arrancar el worker correctamente
     app = Application.builder().token(TOKEN).request(request).post_init(post_init).build()
     
     app.add_handler(CommandHandler("start", start_cmd))
@@ -912,10 +925,9 @@ def main():
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     
-    # Handler de texto corregido
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 26.6 - Estilo original + Luhn).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 26.7 - Fix Re-Gen).")
     try:
         app.run_polling()
     except Exception as e:
