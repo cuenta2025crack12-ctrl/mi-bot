@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 26.2 - Robustez, manejo de errores, DB segura e imágenes a prueba de fallos
+Versión 26.3 - Baneo de usuarios + Cola de descargas (Anti-colapso)
 """
 
 import re
@@ -33,6 +33,9 @@ ADMIN_IDS = [6073662581]
 ultimo_gen = {}
 ultima_dir = {}
 NOMBRE_BOT = "Sukuna Chk"
+
+# ============ COLA DE DESCARGAS (NUEVO) ============
+cola_descargas = asyncio.Queue()
 
 # ============ SERVIDOR WEB PARA RENDER ============
 web_app = Flask(__name__)
@@ -99,6 +102,16 @@ def esta_baneado(uid):
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
         c.execute("SELECT esta_baneado FROM usuarios WHERE id = ?", (uid,)); res = c.fetchone()
         return res and res[0] == 1
+    except: return False
+    finally:
+        if 'conn' in locals(): conn.close()
+
+# NUEVAS FUNCIONES DE BANEO
+def banear_usuario(uid, estado):
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("UPDATE usuarios SET esta_baneado = ? WHERE id = ?", (estado, uid)); conn.commit()
+        return True
     except: return False
     finally:
         if 'conn' in locals(): conn.close()
@@ -268,6 +281,7 @@ def get_rango(user_id, nombre):
 # ============ GENERADOR DE DIRECCIONES ============
 async def dir_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
     
     if not context.args:
@@ -323,6 +337,7 @@ async def ejecutar_generacion_dir(update: Update, context: ContextTypes.DEFAULT_
 # ============ GENERADOR MODO TURBO ============
 async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
     if not context.args: return await update.message.reply_text("❌ Uso: `.gen BIN|MES|AÑO|CVV`")
     
@@ -366,8 +381,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     keyboard = [[InlineKeyboardButton("📰 References ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"}), InlineKeyboardButton("📈 Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "success"})]]
     try:
         await update.message.reply_photo(photo=START_IMAGE, caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-    except Exception as e:
-        # Fallback si la imagen de Imgur falla
+    except Exception:
         await update.message.reply_text(caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
 
 async def cmds_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -392,6 +406,7 @@ async def me_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def daily_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     datos = obtener_usuario(user.id)
     if not datos: return await update.message.reply_text("❌ Usa /start primero.")
     if datos[8] == datetime.now().strftime("%Y-%m-%d"): return await update.message.reply_text("⏳ Ya reclamaste tus créditos hoy.")
@@ -407,6 +422,7 @@ async def daily_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def buyvip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     datos = obtener_usuario(user.id)
     if not datos or datos[7] < 100: return await update.message.reply_text(f"❌ Necesitas 100 créditos. Tienes {datos[7] if datos else 0}.")
     quitar_creditos(user.id, 100); cambiar_vip(user.id, 1)
@@ -425,19 +441,63 @@ async def setname_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     NOMBRE_BOT = " ".join(context.args); guardar_nombre(NOMBRE_BOT)
     await update.message.reply_text(f"✅ Nombre cambiado a: {NOMBRE_BOT}")
 
-# ============ DESCARGADOR INTELIGENTE (ROBUSTO) ============
+# ============ COMANDOS DE BANEO (NUEVOS) ============
+async def ban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not es_admin(user.id): return await update.message.reply_text("❌ Solo administradores.")
+    if not context.args: return await update.message.reply_text("❌ Uso: `/ban <ID>`")
+    try:
+        objetivo = int(context.args[0])
+        if banear_usuario(objetivo, 1):
+            await update.message.reply_text(f"✅ Usuario `{objetivo}` baneado.")
+        else:
+            await update.message.reply_text("❌ Error al banear usuario (quizás no existe).")
+    except: await update.message.reply_text("❌ ID inválido.")
+
+async def unban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not es_admin(user.id): return await update.message.reply_text("❌ Solo administradores.")
+    if not context.args: return await update.message.reply_text("❌ Uso: `/unban <ID>`")
+    try:
+        objetivo = int(context.args[0])
+        if banear_usuario(objetivo, 0):
+            await update.message.reply_text(f"✅ Usuario `{objetivo}` desbaneado.")
+        else:
+            await update.message.reply_text("❌ Error al desbanear usuario.")
+    except: await update.message.reply_text("❌ ID inválido.")
+
+# ============ COLA DE DESCARGAS Y DESCARGADOR ============
+async def descargar_worker():
+    """Worker que procesa la cola de descargas una por una"""
+    while True:
+        update, context, url, user = await cola_descargas.get()
+        try:
+            await ejecutar_descarga(update, context, url, user)
+        except Exception as e:
+            print(f"Error en worker de descarga: {e}")
+        finally:
+            cola_descargas.task_done()
+
 async def down_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not context.args: return await update.message.reply_text("❌ Uso: `.down <enlace>`")
     
-    # Verificar herramientas antes de empezar
-    if not shutil.which("yt-dlp"):
-        return await update.message.reply_text("❌ Error interno: La herramienta `yt-dlp` no está instalada en el servidor.")
-    if not shutil.which("ffmpeg"):
-        return await update.message.reply_text("❌ Error interno: La herramienta `ffmpeg` no está instalada en el servidor.")
+    if not shutil.which("yt-dlp") or not shutil.which("ffmpeg"):
+        return await update.message.reply_text("❌ Error interno: Faltan herramientas en el servidor.")
 
     url = context.args[0]
-    msg = await update.message.reply_text("⏳ Analizando enlace, extrayendo datos y descargando...")
+    
+    # Enviar a la cola
+    if cola_descargas.qsize() >= 3:
+        return await update.message.reply_text("⏳ El servidor está ocupado. Intenta de nuevo en unos minutos.")
+        
+    await update.message.reply_text("📥 Tu enlace ha sido añadido a la cola de descargas. Te avisaremos cuando esté listo.")
+    await cola_descargas.put((update, context, url, user))
+
+async def ejecutar_descarga(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str, user):
+    """Función real de descarga (antes era el código de down_cmd)"""
+    msg = await update.message.reply_text("⏳ Procesando tu descarga...")
     timestamp = int(time.time())
     
     titulo = "Contenido de TikTok"
@@ -535,6 +595,7 @@ async def down_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ============ COMANDOS RESTAURADOS ============
 async def bin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not context.args: return await update.message.reply_text("❌ Uso: `.bin 411841...`")
     bin_num = limpiar_numero(context.args[0])[:6]
     info = consultar_bin(bin_num)
@@ -548,6 +609,7 @@ async def bin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def check_gratis_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not context.args or len(context.args[0].split('|')) != 4: return await update.message.reply_text("❌ Uso: `.check_gratis NUM|MES|AÑO|CVV`")
     p = context.args[0].split('|'); num = limpiar_numero(p[0])
     status = "✅ VÁLIDA" if luhn_check(num) else "❌ INVÁLIDA"
@@ -556,6 +618,7 @@ async def check_gratis_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def mss1_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Límite alcanzado.")
     tarjetas = []
     if update.message.reply_to_message:
@@ -575,6 +638,7 @@ async def mss1_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def mislives_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     lives = obtener_lives(user.id)
     if not lives: return await update.message.reply_text("❌ No hay LIVES guardadas.")
     archivo = f"lives_{user.id}.txt"
@@ -662,9 +726,8 @@ async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try: 
             await context.bot.send_message(uid, f"📢 <b>ADMIN:</b>\n\n{msg}", parse_mode='HTML')
             exitos += 1
-            await asyncio.sleep(0.1) # Aumentado ligeramente para evitar FloodWait
-        except: 
-            fallos += 1
+            await asyncio.sleep(0.1) 
+        except: fallos += 1
             
     await msg_espera.edit_text(f"✅ **Broadcast finalizado.**\n\n📬 Enviados: {exitos}\n❌ Fallidos: {fallos}")
 
@@ -800,6 +863,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'stealth': await stealth_cmd(update, context)
         elif cmd == 'dir': await dir_cmd(update, context)
         elif cmd == 'down': await down_cmd(update, context)
+        elif cmd == 'ban': await ban_cmd(update, context)
+        elif cmd == 'unban': await unban_cmd(update, context)
 
 # ============ ARRANQUE ============
 def main():
@@ -830,13 +895,18 @@ def main():
     app.add_handler(CommandHandler("stealth", stealth_cmd))
     app.add_handler(CommandHandler("dir", dir_cmd))
     app.add_handler(CommandHandler("down", down_cmd))
+    app.add_handler(CommandHandler("ban", ban_cmd))
+    app.add_handler(CommandHandler("unban", unban_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     
     # Handler de texto corregido
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 26.2 - Robustez).")
+    # Iniciar el Worker de descargas en segundo plano
+    asyncio.create_task(descargar_worker())
+    
+    print("🌸 Bot Sukuna Chk iniciado (Versión 26.3 - Baneo + Cola de descargas).")
     try:
         app.run_polling()
     except Exception as e:
