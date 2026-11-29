@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 26.1 - Fix filtros, seguridad, nombre persistente y caché BIN
+Versión 26.2 - Robustez, manejo de errores, DB segura e imágenes a prueba de fallos
 """
 
 import re
@@ -47,94 +47,142 @@ def run_web_server():
 
 # ============ BASE DE DATOS ============
 def init_db():
-    conn = sqlite3.connect('bot_stats.db')
-    c = conn.cursor()
-    c.execute('''CREATE TABLE IF NOT EXISTS usuarios (
-                    id INTEGER PRIMARY KEY, nombre TEXT, username TEXT,
-                    fecha_registro TEXT, es_vip INTEGER DEFAULT 0, esta_baneado INTEGER DEFAULT 0,
-                    crds_usadas INTEGER DEFAULT 0, fecha_expiracion TEXT DEFAULT 'N/A',
-                    creditos INTEGER DEFAULT 0, ultimo_diario TEXT DEFAULT 'N/A')''')
-    c.execute('''CREATE TABLE IF NOT EXISTS lives_guardadas (id INTEGER PRIMARY KEY AUTOINCREMENT, tarjeta TEXT, usuario_id INTEGER, fecha TEXT)''')
-    c.execute('''CREATE TABLE IF NOT EXISTS config (clave TEXT PRIMARY KEY, valor TEXT)''')
-    c.execute('''CREATE TABLE IF NOT EXISTS rate_limit (usuario_id INTEGER, timestamp REAL)''')
-    c.execute('''CREATE TABLE IF NOT EXISTS bin_cache (bin TEXT PRIMARY KEY, info TEXT, fecha_actualizacion TEXT)''') # NUEVA TABLA
-    conn.commit(); conn.close()
+    try:
+        conn = sqlite3.connect('bot_stats.db')
+        c = conn.cursor()
+        c.execute('''CREATE TABLE IF NOT EXISTS usuarios (
+                        id INTEGER PRIMARY KEY, nombre TEXT, username TEXT,
+                        fecha_registro TEXT, es_vip INTEGER DEFAULT 0, esta_baneado INTEGER DEFAULT 0,
+                        crds_usadas INTEGER DEFAULT 0, fecha_expiracion TEXT DEFAULT 'N/A',
+                        creditos INTEGER DEFAULT 0, ultimo_diario TEXT DEFAULT 'N/A')''')
+        c.execute('''CREATE TABLE IF NOT EXISTS lives_guardadas (id INTEGER PRIMARY KEY AUTOINCREMENT, tarjeta TEXT, usuario_id INTEGER, fecha TEXT)''')
+        c.execute('''CREATE TABLE IF NOT EXISTS config (clave TEXT PRIMARY KEY, valor TEXT)''')
+        c.execute('''CREATE TABLE IF NOT EXISTS rate_limit (usuario_id INTEGER, timestamp REAL)''')
+        c.execute('''CREATE TABLE IF NOT EXISTS bin_cache (bin TEXT PRIMARY KEY, info TEXT, fecha_actualizacion TEXT)''')
+        conn.commit()
+    except Exception as e:
+        print(f"Error inicializando DB: {e}")
+    finally:
+        if 'conn' in locals(): conn.close()
 
 def obtener_nombre():
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-    c.execute("SELECT valor FROM config WHERE clave = 'nombre_bot'"); res = c.fetchone(); conn.close()
-    return res[0] if res else "Sukuna Chk"
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT valor FROM config WHERE clave = 'nombre_bot'"); res = c.fetchone()
+        return res[0] if res else "Sukuna Chk"
+    except: return "Sukuna Chk"
+    finally:
+        if 'conn' in locals(): conn.close()
 
 def guardar_nombre(nombre):
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-    c.execute("INSERT OR REPLACE INTO config (clave, valor) VALUES ('nombre_bot', ?)", (nombre,)); conn.commit(); conn.close()
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("INSERT OR REPLACE INTO config (clave, valor) VALUES ('nombre_bot', ?)", (nombre,)); conn.commit()
+    except Exception as e: print(f"Error guardando nombre: {e}")
+    finally:
+        if 'conn' in locals(): conn.close()
 
 def es_owner(uid): return uid == OWNER_ID
 def es_admin(uid): return uid in ADMIN_IDS or es_owner(uid)
 
 def es_vip(uid):
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-    c.execute("SELECT es_vip FROM usuarios WHERE id = ?", (uid,)); res = c.fetchone(); conn.close()
-    return res and res[0] == 1
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT es_vip FROM usuarios WHERE id = ?", (uid,)); res = c.fetchone()
+        return res and res[0] == 1
+    except: return False
+    finally:
+        if 'conn' in locals(): conn.close()
 
 def esta_baneado(uid):
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-    c.execute("SELECT esta_baneado FROM usuarios WHERE id = ?", (uid,)); res = c.fetchone(); conn.close()
-    return res and res[0] == 1
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT esta_baneado FROM usuarios WHERE id = ?", (uid,)); res = c.fetchone()
+        return res and res[0] == 1
+    except: return False
+    finally:
+        if 'conn' in locals(): conn.close()
 
 def obtener_usuario(uid):
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-    c.execute("SELECT id, nombre, username, es_vip, esta_baneado, crds_usadas, fecha_expiracion, creditos, ultimo_diario FROM usuarios WHERE id = ?", (uid,))
-    res = c.fetchone(); conn.close(); return res
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT id, nombre, username, es_vip, esta_baneado, crds_usadas, fecha_expiracion, creditos, ultimo_diario FROM usuarios WHERE id = ?", (uid,))
+        res = c.fetchone()
+        return res
+    except: return None
+    finally:
+        if 'conn' in locals(): conn.close()
 
 def registrar_usuario(uid, nombre, username):
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-    c.execute("SELECT id FROM usuarios WHERE id = ?", (uid,))
-    if not c.fetchone():
-        exp = (datetime.now() + timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
-        c.execute("INSERT INTO usuarios (id, nombre, username, fecha_registro, fecha_expiracion) VALUES (?, ?, ?, ?, ?)", (uid, nombre, username, datetime.now().isoformat(), exp))
-        conn.commit()
-    conn.close()
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT id FROM usuarios WHERE id = ?", (uid,))
+        if not c.fetchone():
+            exp = (datetime.now() + timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+            c.execute("INSERT INTO usuarios (id, nombre, username, fecha_registro, fecha_expiracion) VALUES (?, ?, ?, ?, ?)", (uid, nombre, username, datetime.now().isoformat(), exp))
+            conn.commit()
+    except Exception as e: print(f"Error registrando usuario: {e}")
+    finally:
+        if 'conn' in locals(): conn.close()
 
 def cambiar_vip(uid, estado):
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-    if estado == 1:
-        exp = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
-        c.execute("UPDATE usuarios SET es_vip = 1, fecha_expiracion = ? WHERE id = ?", (exp, uid))
-    else: c.execute("UPDATE usuarios SET es_vip = 0 WHERE id = ?", (uid,))
-    conn.commit(); conn.close()
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        if estado == 1:
+            exp = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+            c.execute("UPDATE usuarios SET es_vip = 1, fecha_expiracion = ? WHERE id = ?", (exp, uid))
+        else: c.execute("UPDATE usuarios SET es_vip = 0 WHERE id = ?", (uid,))
+        conn.commit()
+    except Exception as e: print(f"Error cambiando VIP: {e}")
+    finally:
+        if 'conn' in locals(): conn.close()
 
 def agregar_creditos(uid, cantidad):
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-    c.execute("UPDATE usuarios SET creditos = creditos + ? WHERE id = ?", (cantidad, uid)); conn.commit(); conn.close()
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("UPDATE usuarios SET creditos = creditos + ? WHERE id = ?", (cantidad, uid)); conn.commit()
+    except Exception as e: print(f"Error agregando créditos: {e}")
+    finally:
+        if 'conn' in locals(): conn.close()
 
 def quitar_creditos(uid, cantidad):
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-    c.execute("UPDATE usuarios SET creditos = creditos - ? WHERE id = ?", (cantidad, uid)); conn.commit(); conn.close()
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("UPDATE usuarios SET creditos = creditos - ? WHERE id = ?", (cantidad, uid)); conn.commit()
+    except Exception as e: print(f"Error quitando créditos: {e}")
+    finally:
+        if 'conn' in locals(): conn.close()
 
 def guardar_live(tarjeta, usuario_id):
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-    c.execute("INSERT INTO lives_guardadas (tarjeta, usuario_id, fecha) VALUES (?, ?, ?)", (tarjeta, usuario_id, datetime.now().isoformat())); conn.commit(); conn.close()
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("INSERT INTO lives_guardadas (tarjeta, usuario_id, fecha) VALUES (?, ?, ?)", (tarjeta, usuario_id, datetime.now().isoformat())); conn.commit()
+    except Exception as e: print(f"Error guardando live: {e}")
+    finally:
+        if 'conn' in locals(): conn.close()
 
 def obtener_lives(usuario_id):
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-    c.execute("SELECT tarjeta FROM lives_guardadas WHERE usuario_id = ?", (usuario_id,)); res = c.fetchall(); conn.close(); return res
-
-# ============ CACHÉ BIN (NUEVO) ============
-def consultar_bin(bin_number):
-    bin_number = limpiar_numero(bin_number)[:6]
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-    c.execute("SELECT info, fecha_actualizacion FROM bin_cache WHERE bin = ?", (bin_number,))
-    resultado = c.fetchone()
-    
-    if resultado:
-        info_json, fecha = resultado
-        fecha_cache = datetime.fromisoformat(fecha)
-        if (datetime.now() - fecha_cache).days < 7:
-            conn.close()
-            return json.loads(info_json)
-
     try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT tarjeta FROM lives_guardadas WHERE usuario_id = ?", (usuario_id,)); res = c.fetchall()
+        return res
+    except: return []
+    finally:
+        if 'conn' in locals(): conn.close()
+
+# ============ CACHÉ BIN ============
+def consultar_bin(bin_number):
+    bin_number = re.sub(r'\D', '', bin_number)[:6]
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT info, fecha_actualizacion FROM bin_cache WHERE bin = ?", (bin_number,))
+        resultado = c.fetchone()
+        if resultado:
+            info_json, fecha = resultado
+            fecha_cache = datetime.fromisoformat(fecha)
+            if (datetime.now() - fecha_cache).days < 7:
+                return json.loads(info_json)
+
         url = f"https://lookup.binlist.net/{bin_number}"
         response = requests.get(url, timeout=5)
         if response.status_code == 200:
@@ -149,24 +197,30 @@ def consultar_bin(bin_number):
             }
             c.execute("INSERT OR REPLACE INTO bin_cache (bin, info, fecha_actualizacion) VALUES (?, ?, ?)",
                       (bin_number, json.dumps(info), datetime.now().isoformat()))
-            conn.commit(); conn.close()
+            conn.commit()
             return info
-        else:
-            conn.close(); return None
-    except:
-        conn.close(); return None
+        return None
+    except Exception as e: 
+        return None
+    finally:
+        if 'conn' in locals(): conn.close()
 
-# ============ ANTI-SPAM (MEJORADO) ============
-def check_rate_limit(usuario_id, limite=10): # ANTES ERA 3
+# ============ ANTI-SPAM ============
+def check_rate_limit(usuario_id, limite=10): 
     if usuario_id == OWNER_ID: return True 
     ahora = time.time()
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-    c.execute("DELETE FROM rate_limit WHERE timestamp < ?", (ahora - 60,))
-    c.execute("SELECT COUNT(*) FROM rate_limit WHERE usuario_id = ?", (usuario_id,))
-    intentos = c.fetchone()[0]
-    if intentos >= limite: conn.close(); return False 
-    c.execute("INSERT INTO rate_limit (usuario_id, timestamp) VALUES (?, ?)", (usuario_id, ahora))
-    conn.commit(); conn.close(); return True 
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("DELETE FROM rate_limit WHERE timestamp < ?", (ahora - 60,))
+        c.execute("SELECT COUNT(*) FROM rate_limit WHERE usuario_id = ?", (usuario_id,))
+        intentos = c.fetchone()[0]
+        if intentos >= limite: return False 
+        c.execute("INSERT INTO rate_limit (usuario_id, timestamp) VALUES (?, ?)", (usuario_id, ahora))
+        conn.commit()
+        return True
+    except: return True
+    finally:
+        if 'conn' in locals(): conn.close()
 
 # ============ LÓGICA CC ============
 def limpiar_numero(card): return re.sub(r'\D', '', card)
@@ -282,7 +336,6 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     arg = "|".join(partes)
     ultimo_gen[user.id] = {"arg": arg, "cantidad": cantidad}
     
-    # --- AQUI SE USA EL NUEVO CACHÉ DE BIN ---
     bin_num = limpiar_numero(partes[0])[:6]
     info_bin = consultar_bin(bin_num) 
     
@@ -311,7 +364,11 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif es_admin(user.id): rango = "🛡️ Admin"
     caption = f"🌸 <b>SUKUNA CHK</b> 🌸\n║  ✨ Nuevo Proyecto ✨            ║\n╚══════════════════════════════════════╝\n\n👤 <b>Usuario:</b> {user.first_name}\n🆔 <b>ID:</b> <code>{user.id}</code>\n🏆 <b>Rango:</b> {rango}\n\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n👉 Usa /cmds para abrir el panel interactivo."
     keyboard = [[InlineKeyboardButton("📰 References ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"}), InlineKeyboardButton("📈 Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "success"})]]
-    await update.message.reply_photo(photo=START_IMAGE, caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    try:
+        await update.message.reply_photo(photo=START_IMAGE, caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    except Exception as e:
+        # Fallback si la imagen de Imgur falla
+        await update.message.reply_text(caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
 
 async def cmds_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -319,7 +376,10 @@ async def cmds_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 14\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
     keyboard = [[InlineKeyboardButton("⚡ Gateways", callback_data='menu_gateways', api_kwargs={"style": "primary"}), InlineKeyboardButton("⚙️ Tools", callback_data='menu_tools', api_kwargs={"style": "primary"})], [InlineKeyboardButton("📰 References ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"}), InlineKeyboardButton("🆓 Free Group ↗", url="https://t.me/tu_grupo", api_kwargs={"style": "success"})], [InlineKeyboardButton("📈 Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"}), InlineKeyboardButton("💸 Buy Kaori ↗", url="https://t.me/tu_contacto", api_kwargs={"style": "success"})]]
     if es_admin(user.id): keyboard.append([InlineKeyboardButton("👑 Panel de Control", callback_data='owner_panel', api_kwargs={"style": "danger"})])
-    await update.message.reply_photo(photo=START_IMAGE, caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    try:
+        await update.message.reply_photo(photo=START_IMAGE, caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    except Exception:
+        await update.message.reply_text(caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
 
 async def me_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -335,13 +395,20 @@ async def daily_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     datos = obtener_usuario(user.id)
     if not datos: return await update.message.reply_text("❌ Usa /start primero.")
     if datos[8] == datetime.now().strftime("%Y-%m-%d"): return await update.message.reply_text("⏳ Ya reclamaste tus créditos hoy.")
-    agregar_creditos(user.id, 10); conn = sqlite3.connect('bot_stats.db'); c = conn.cursor(); c.execute("UPDATE usuarios SET ultimo_diario = ? WHERE id = ?", (datetime.now().strftime("%Y-%m-%d"), user.id)); conn.commit(); conn.close()
+    agregar_creditos(user.id, 10)
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("UPDATE usuarios SET ultimo_diario = ? WHERE id = ?", (datetime.now().strftime("%Y-%m-%d"), user.id))
+        conn.commit()
+    except: pass
+    finally:
+        if 'conn' in locals(): conn.close()
     await update.message.reply_text("✅ Has reclamado **10 créditos**.")
 
 async def buyvip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     datos = obtener_usuario(user.id)
-    if datos[7] < 100: return await update.message.reply_text(f"❌ Necesitas 100 créditos. Tienes {datos[7]}.")
+    if not datos or datos[7] < 100: return await update.message.reply_text(f"❌ Necesitas 100 créditos. Tienes {datos[7] if datos else 0}.")
     quitar_creditos(user.id, 100); cambiar_vip(user.id, 1)
     await update.message.reply_text("👑 ¡Felicidades! Has comprado VIP por 1 día.")
 
@@ -358,11 +425,17 @@ async def setname_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     NOMBRE_BOT = " ".join(context.args); guardar_nombre(NOMBRE_BOT)
     await update.message.reply_text(f"✅ Nombre cambiado a: {NOMBRE_BOT}")
 
-# ============ DESCARGADOR INTELIGENTE ============
+# ============ DESCARGADOR INTELIGENTE (ROBUSTO) ============
 async def down_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if not context.args: return await update.message.reply_text("❌ Uso: `.down <enlace>`")
     
+    # Verificar herramientas antes de empezar
+    if not shutil.which("yt-dlp"):
+        return await update.message.reply_text("❌ Error interno: La herramienta `yt-dlp` no está instalada en el servidor.")
+    if not shutil.which("ffmpeg"):
+        return await update.message.reply_text("❌ Error interno: La herramienta `ffmpeg` no está instalada en el servidor.")
+
     url = context.args[0]
     msg = await update.message.reply_text("⏳ Analizando enlace, extrayendo datos y descargando...")
     timestamp = int(time.time())
@@ -454,7 +527,7 @@ async def down_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except subprocess.TimeoutExpired: 
         await msg.edit_text("❌ El archivo es muy grande o la conexión es lenta.")
     except Exception as e: 
-        await msg.edit_text(f"❌ Error: {e}")
+        await msg.edit_text(f"❌ Error inesperado al descargar: {e}")
     finally:
         if carpeta_salida and os.path.exists(carpeta_salida):
             shutil.rmtree(carpeta_salida, ignore_errors=True)
@@ -464,7 +537,6 @@ async def bin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if not context.args: return await update.message.reply_text("❌ Uso: `.bin 411841...`")
     bin_num = limpiar_numero(context.args[0])[:6]
-    # --- AQUI SE USA EL NUEVO CACHÉ DE BIN ---
     info = consultar_bin(bin_num)
     brand = info.get('scheme', 'N/A').upper() if info else 'N/A'
     tipo = info.get('type', 'N/A').upper() if info else 'N/A'
@@ -506,16 +578,28 @@ async def mislives_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lives = obtener_lives(user.id)
     if not lives: return await update.message.reply_text("❌ No hay LIVES guardadas.")
     archivo = f"lives_{user.id}.txt"
-    with open(archivo, "w") as f:
-        for l in lives: f.write(f"{l[0]}\n")
-    await update.message.reply_document(document=open(archivo, 'rb'), caption=f"✅ Tus {len(lives)} LIVES.")
-    os.remove(archivo)
+    try:
+        with open(archivo, "w") as f:
+            for l in lives: f.write(f"{l[0]}\n")
+        await update.message.reply_document(document=open(archivo, 'rb'), caption=f"✅ Tus {len(lives)} LIVES.")
+    except Exception as e:
+        await update.message.reply_text(f"❌ Error generando archivo: {e}")
+    finally:
+        if os.path.exists(archivo): os.remove(archivo)
 
 # ============ PANEL DE ADMINISTRACIÓN ============
 async def owner_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query; await query.answer()
     if not es_admin(update.effective_user.id): return await query.answer("❌ No permisos.", show_alert=True)
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor(); c.execute("SELECT COUNT(*) FROM usuarios"); total = c.fetchone()[0]; c.execute("SELECT COUNT(*) FROM usuarios WHERE es_vip=1"); vips = c.fetchone()[0]; conn.close()
+    total = 0; vips = 0
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT COUNT(*) FROM usuarios"); total = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM usuarios WHERE es_vip=1"); vips = c.fetchone()[0]
+    except: pass
+    finally:
+        if 'conn' in locals(): conn.close()
+    
     caption = f"👑 <b>{NOMBRE_BOT} | Fundador Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n👥 Usuarios: <b>{total}</b>\n⭐ VIPs: <b>{vips}</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>"
     keyboard = [
         [InlineKeyboardButton("👥 Gestionar Usuarios", callback_data='admin_users_0', api_kwargs={"style": "primary"})],
@@ -529,7 +613,15 @@ async def admin_list_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query; await query.answer()
     if not es_admin(update.effective_user.id): return
     page = int(query.data.split('_')[-1]); limit = 5; offset = page * limit
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor(); c.execute("SELECT id, nombre, es_vip FROM usuarios LIMIT ? OFFSET ?", (limit, offset)); usuarios = c.fetchall(); c.execute("SELECT COUNT(*) FROM usuarios"); total = c.fetchone()[0]; conn.close()
+    usuarios = []; total = 0
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT id, nombre, es_vip FROM usuarios LIMIT ? OFFSET ?", (limit, offset)); usuarios = c.fetchall()
+        c.execute("SELECT COUNT(*) FROM usuarios"); total = c.fetchone()[0]
+    except: pass
+    finally:
+        if 'conn' in locals(): conn.close()
+    
     caption = f"👥 <b>Usuarios</b> (Pág {page+1})\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"; keyboard = []
     for u_id, nombre, vip in usuarios:
         caption += f"🆔 <code>{u_id}</code> | {nombre} | {'⭐' if vip else '👤'}\n"
@@ -557,15 +649,20 @@ async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = ' '.join(context.args)
     msg_espera = await update.message.reply_text("⏳ Enviando mensajes...")
     
-    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor(); c.execute("SELECT id FROM usuarios"); us = c.fetchall(); conn.close()
+    us = []
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT id FROM usuarios"); us = c.fetchall()
+    except: pass
+    finally:
+        if 'conn' in locals(): conn.close()
     
-    exitos = 0
-    fallos = 0
+    exitos = 0; fallos = 0
     for (uid,) in us:
         try: 
             await context.bot.send_message(uid, f"📢 <b>ADMIN:</b>\n\n{msg}", parse_mode='HTML')
             exitos += 1
-            await asyncio.sleep(0.05) 
+            await asyncio.sleep(0.1) # Aumentado ligeramente para evitar FloodWait
         except: 
             fallos += 1
             
@@ -574,7 +671,7 @@ async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ============ MANEJADOR DE BOTONES ============
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query; await query.answer()
-    user = query.from_user # --- MEJORA: Usar query.from_user en lugar de update.effective_user ---
+    user = query.from_user 
     
     if query.data == 'btn_regen_dir':
         codigo = ultima_dir.get(user.id)
@@ -589,7 +686,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         texto = f"<a href='tg://user?id={user.id}'>{user.first_name}</a>\n<code>.gen {datos['arg']}</code>\n⚡ <b>{NOMBRE_BOT} | CC Generator</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         for t in tarjetas: texto += f"<code>{t}</code>\n"
         texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {limpiar_numero(partes[0])[:6]}\n➤ <b>Info:</b> {info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Issuer:</b> {info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Country:</b> {info_bin.get('country', 'N/A').upper() if info_bin else 'N/A'}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.3 ⛈"
-        # --- MEJORA: Fallback si falla el edit_text ---
         try: await query.message.edit_text(texto, reply_markup=query.message.reply_markup, parse_mode='HTML')
         except: 
             await query.message.reply_text(texto, parse_mode='HTML')
@@ -709,7 +805,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     init_db()
     global NOMBRE_BOT
-    NOMBRE_BOT = obtener_nombre() # --- MEJORA: Cargar nombre persistente ---
+    NOMBRE_BOT = obtener_nombre() 
     if NOMBRE_BOT == "Wuawuri Chk":
         NOMBRE_BOT = "Sukuna Chk"
         guardar_nombre(NOMBRE_BOT)
@@ -737,11 +833,14 @@ def main():
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     
-    # --- MEJORA: Handler corregido ---
+    # Handler de texto corregido
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 26.1 - Corregida).")
-    app.run_polling()
+    print("🌸 Bot Sukuna Chk iniciado (Versión 26.2 - Robustez).")
+    try:
+        app.run_polling()
+    except Exception as e:
+        print(f"❌ Error crítico en el bot: {e}")
 
 if __name__ == "__main__":
     main()
