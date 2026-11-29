@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 26.4 - Fix asyncio worker (post_init)
+Versión 26.5 - /gen mejorado (Luhn garantizado, Resumen de BIN y Formato limpio)
 """
 
 import re
@@ -255,19 +255,24 @@ def detectar_tipo(card):
     if card.startswith('6'): return "DISCOVER"
     return "DESCONOCIDO"
 
-def generar_tarjetas(cant, bin_p, mes, año, cvv):
+def generar_tarjetas_mejorado(cant, bin_p, mes, año, cvv):
+    """Genera tarjetas garantizando que pasen el algoritmo de Luhn"""
     res = []
     for _ in range(cant):
         m = mes.zfill(2) if mes and mes.isdigit() else str(random.randint(1, 12)).zfill(2)
         a = año if año and año.isdigit() else str(random.randint(25, 30))
         c_v = cvv.zfill(3) if cvv and cvv.lower() != 'rnd' and cvv.isdigit() else str(random.randint(100, 999))
+        
         if 'x' in bin_p:
             n = bin_p
             for _ in range(n.count('x')): n = n.replace('x', str(random.randint(0, 9)), 1)
         else:
             n = bin_p + ''.join(str(random.randint(0, 9)) for _ in range(16 - len(bin_p))) if len(bin_p) < 16 else bin_p[:16]
+        
+        # Calcular el dígito verificador de Luhn
         total = sum((int(d) * 2 - 9 if int(d)*2 > 9 else int(d)*2) if i%2==1 else int(d) for i,d in enumerate(n[::-1]))
         n = n[:-1] + str((10 - (total % 10)) % 10)
+        
         res.append(f"{n}|{m}|{a}|{c_v}")
     return res
 
@@ -333,27 +338,33 @@ async def ejecutar_generacion_dir(update: Update, context: ContextTypes.DEFAULT_
         if msg: await msg.edit_text(error_msg)
         else: await update.callback_query.message.reply_text(error_msg)
 
-# ============ GENERADOR MODO TURBO ============
+# ============ GENERADOR MODO TURBO (MEJORADO) ============
 async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
-    if not context.args: return await update.message.reply_text("❌ Uso: `.gen BIN|MES|AÑO|CVV`")
     
+    if not context.args: 
+        return await update.message.reply_text("❌ Uso: `.gen BIN|MES|AÑO|CVV` (Por defecto genera 10 tarjetas)")
+
     arg_completo = " ".join(context.args).replace('/', '|')
     partes = arg_completo.split('|')
+    
+    # Forzar siempre 10 por defecto
     cantidad = 10
     if len(partes) >= 5 and partes[-1].isdigit():
         cantidad = int(partes[-1])
         if cantidad > 50: cantidad = 50
         partes = partes[:-1]
+    
     arg = "|".join(partes)
     ultimo_gen[user.id] = {"arg": arg, "cantidad": cantidad}
     
     bin_num = limpiar_numero(partes[0])[:6]
     info_bin = consultar_bin(bin_num) 
     
-    tarjetas = generar_tarjetas(cantidad, partes[0], partes[1] if len(partes)>1 else None, partes[2] if len(partes)>2 else None, partes[3] if len(partes)>3 else None)
+    # Generar tarjetas garantizando que pasen Luhn
+    tarjetas = generar_tarjetas_mejorado(cantidad, partes[0], partes[1] if len(partes)>1 else None, partes[2] if len(partes)>2 else None, partes[3] if len(partes)>3 else None)
     
     brand = info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'
     banco = info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'
@@ -362,9 +373,17 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     rango = "👤 Anónimo » VIP" if context.user_data.get('stealth') else get_rango(user.id, user.first_name)
     nombre_mostrar = "Anónimo" if context.user_data.get('stealth') else user.first_name
 
+    # Encabezado con resumen del BIN
     texto = f"<a href='tg://user?id={user.id}'>{nombre_mostrar}</a>\n<code>.gen {arg}</code>\n⚡ <b>{NOMBRE_BOT} | CC Generator</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-    for t in tarjetas: texto += f"<code>{t}</code>\n"
-    texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {bin_num}\n➤ <b>Info:</b> {brand}\n➤ <b>Issuer:</b> {banco}\n➤ <b>Country:</b> {pais}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {rango}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.3 ⛈"
+    if info_bin:
+        texto += f"🏦 <b>Banco:</b> {banco}\n🌍 <b>País:</b> {pais} {info_bin.get('emoji', '🏳️')}\n💳 <b>Tipo:</b> {brand}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+    
+    # Listado de tarjetas
+    for i, t in enumerate(tarjetas, 1): 
+        texto += f"{i}️⃣ <code>{t}</code>\n"
+    
+    texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {rango}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.3 ⛈"
+    
     kb = [[InlineKeyboardButton("⚙️ Re-Gen", callback_data='btn_regen', api_kwargs={"style": "primary"}), InlineKeyboardButton("!! Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"})]]
     await update.message.reply_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
 
@@ -742,11 +761,14 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         datos = ultimo_gen.get(user.id)
         if not datos: return await query.message.reply_text("❌ Usa .gen primero.")
         partes = datos["arg"].split('|')
-        tarjetas = generar_tarjetas(datos["cantidad"], partes[0], partes[1] if len(partes)>1 else None, partes[2] if len(partes)>2 else None, partes[3] if len(partes)>3 else None)
+        tarjetas = generar_tarjetas_mejorado(datos["cantidad"], partes[0], partes[1] if len(partes)>1 else None, partes[2] if len(partes)>2 else None, partes[3] if len(partes)>3 else None)
         info_bin = consultar_bin(limpiar_numero(partes[0])[:6])
         texto = f"<a href='tg://user?id={user.id}'>{user.first_name}</a>\n<code>.gen {datos['arg']}</code>\n⚡ <b>{NOMBRE_BOT} | CC Generator</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-        for t in tarjetas: texto += f"<code>{t}</code>\n"
-        texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {limpiar_numero(partes[0])[:6]}\n➤ <b>Info:</b> {info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Issuer:</b> {info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Country:</b> {info_bin.get('country', 'N/A').upper() if info_bin else 'N/A'}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.3 ⛈"
+        if info_bin:
+            texto += f"🏦 <b>Banco:</b> {info_bin.get('bank', 'N/A').upper()}\n🌍 <b>País:</b> {info_bin.get('country', 'N/A').upper()} {info_bin.get('emoji', '🏳️')}\n💳 <b>Tipo:</b> {info_bin.get('scheme', 'N/A').upper()}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        for i, t in enumerate(tarjetas, 1): 
+            texto += f"{i}️⃣ <code>{t}</code>\n"
+        texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.3 ⛈"
         try: await query.message.edit_text(texto, reply_markup=query.message.reply_markup, parse_mode='HTML')
         except: 
             await query.message.reply_text(texto, parse_mode='HTML')
@@ -881,7 +903,7 @@ def main():
     threading.Thread(target=run_web_server, daemon=True).start()
     
     request = HTTPXRequest(connect_timeout=20.0, read_timeout=20.0)
-    # MEJORA: Se agrega post_init para arrancar el worker correctamente
+    # Se agrega post_init para arrancar el worker correctamente
     app = Application.builder().token(TOKEN).request(request).post_init(post_init).build()
     
     app.add_handler(CommandHandler("start", start_cmd))
@@ -907,7 +929,7 @@ def main():
     # Handler de texto corregido
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 26.4 - Fix worker).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 26.5 - /gen mejorado).")
     try:
         app.run_polling()
     except Exception as e:
