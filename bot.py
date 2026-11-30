@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 31.0 - Correo Temporal (temp-mail.org sin API Key) + OSINT + Downloader
+Versión 31.1 - Correo Temporal (Extracción Manual) + OSINT + Downloader
 """
 
 import re
@@ -303,14 +303,10 @@ async def mail_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = await update.message.reply_text("⏳ Generando correo temporal (temp-mail.org)...")
 
     try:
-        # La librería tempmail3 no necesita API Key
         client = TempMailClient()
-        
-        # Crear buzón en un hilo separado para no bloquear
         box = await asyncio.to_thread(client.new_mailbox)
         address = box["mailbox"]
 
-        # Mensaje inicial con el correo y botón de espera
         texto = (
             f"✅ <b>Correo Temporal Generado</b>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
@@ -335,72 +331,71 @@ async def mail_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def monitor_mail_tempmail3(context: ContextTypes.DEFAULT_TYPE, client: TempMailClient, address: str, chat_id: int, message_id: int):
-    """Tarea en segundo plano: espera correo usando tempmail3 y edita el mensaje original."""
+    """Tarea en segundo plano: busca correos, extrae el código y edita el mensaje original."""
+    
+    # Bucle de 5 minutos (30 intentos x 10 segundos)
+    for _ in range(30):
+        try:
+            # Obtenemos la lista de mensajes en crudo
+            mensajes = await asyncio.to_thread(client.get_messages, address)
+            
+            if mensajes and len(mensajes) > 0:
+                # Tomamos el último mensaje recibido
+                ultimo_msg = mensajes[0]
+                
+                # Intentamos obtener el cuerpo del mensaje (puede variar según la librería)
+                cuerpo = str(ultimo_msg.get('body', '')) + " " + str(ultimo_msg.get('text', '')) + " " + str(ultimo_msg.get('intro', ''))
+                asunto = str(ultimo_msg.get('subject', 'Sin asunto'))
+                
+                # Expresión regular para buscar un código de 4 a 8 dígitos
+                match = re.search(r'\b(\d{4,8})\b', cuerpo)
+                
+                if match:
+                    code = match.group(1)
+                    
+                    nuevo_texto = (
+                        f"✅ <b>¡Código Recibido!</b>\n"
+                        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                        f"📧 Correo: <code>{address}</code>\n"
+                        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                        f"🔑 <b>Código:</b> <code>{code}</code>\n"
+                        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                        f"📩 <i>Asunto:</i> <code>{asunto[:60]}</code>"
+                    )
+                    nuevo_kb = [[InlineKeyboardButton("✅ Código Listo", callback_data="noop")]]
+
+                    await context.bot.edit_message_text(
+                        chat_id=chat_id,
+                        message_id=message_id,
+                        text=nuevo_texto,
+                        reply_markup=InlineKeyboardMarkup(nuevo_kb),
+                        parse_mode='HTML'
+                    )
+                    return # Detenemos el bucle porque ya encontramos el código
+
+        except Exception as e:
+            print(f"[monitor_mail_tempmail3] Error chequeando correo: {e}")
+
+        # Esperar 10 segundos antes de volver a consultar
+        await asyncio.sleep(10)
+
+    # Si pasan los 5 minutos y no se encontró código
     try:
-        # wait_for_code ya busca y extrae el código automáticamente (4-8 dígitos)
-        code_msg = await asyncio.to_thread(
-            client.wait_for_code,
-            timeout_secs=300  # 5 minutos
-        )
-        
-        if code_msg and "code" in code_msg:
-            code = code_msg["code"]
-            subject = code_msg.get("subject", "Sin asunto")
-        else:
-            code = "No detectado"
-            subject = "Sin asunto"
-
-        # Editar mensaje original con el código
-        nuevo_texto = (
-            f"✅ <b>¡Código Recibido!</b>\n"
-            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"📧 Correo: <code>{address}</code>\n"
-            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"🔑 <b>Código:</b> <code>{code}</code>\n"
-            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"📩 <i>Asunto:</i> <code>{subject[:60]}</code>"
-        )
-        
-        nuevo_kb = [[InlineKeyboardButton("✅ Código Listo", callback_data="noop")]]
-
         await context.bot.edit_message_text(
             chat_id=chat_id,
             message_id=message_id,
-            text=nuevo_texto,
-            reply_markup=InlineKeyboardMarkup(nuevo_kb),
+            text=(
+                f"⏰ <b>Tiempo agotado</b>\n"
+                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"📧 Correo: <code>{address}</code>\n"
+                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"Se recibió un correo, pero no se pudo detectar un código de 4 a 8 dígitos.\n"
+                f"Puede que el correo sea de bienvenida o tenga un formato distinto."
+            ),
             parse_mode='HTML'
         )
-
-    except TimeoutError:
-        # Tiempo agotado sin recibir correo
-        try:
-            await context.bot.edit_message_text(
-                chat_id=chat_id,
-                message_id=message_id,
-                text=(
-                    f"⏰ <b>Tiempo agotado</b>\n"
-                    f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                    f"📧 Correo: <code>{address}</code>\n"
-                    f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                    f"No se recibió ningún correo en 5 minutos.\n"
-                    f"La plataforma destino probablemente está bloqueando este dominio temporal.\n"
-                    f"Intenta de nuevo o usa un correo real."
-                ),
-                parse_mode='HTML'
-            )
-        except Exception:
-            pass
-    except Exception as e:
-        print(f"[monitor_mail_tempmail3] Error: {e}")
-        try:
-            await context.bot.edit_message_text(
-                chat_id=chat_id,
-                message_id=message_id,
-                text="❌ Ocurrió un error al monitorear el correo. Intenta de nuevo.",
-                parse_mode='HTML'
-            )
-        except Exception:
-            pass
+    except Exception:
+        pass
 
 # ============ NUEVOS COMANDOS OSINT (IP Y RIESGO) ============
 async def myip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1190,7 +1185,7 @@ def main():
 
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
 
-    print("🌸 Bot Sukuna Chk iniciado (Versión 31.0 - temp-mail.org sin API Key).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 31.1 - Extracción Manual de Correos).")
     try:
         app.run_polling()
     except Exception as e:
