@@ -2,6 +2,7 @@ python-telegram-bot
 Flask
 requests
 faker
+fake-email-pro
 yt-dlp
 gallery-dl
 curl_cffi
