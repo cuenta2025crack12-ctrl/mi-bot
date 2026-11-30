@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 26.9 - OSINT (IP Risk con Scamalytics) + Descargador Universal
+Versión 27.0 - SMS Temporales (Opción A) + OSINT + Descargador Universal
 """
 
 import re
@@ -23,6 +23,12 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMe
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes, CallbackQueryHandler
 from telegram.request import HTTPXRequest
 
+# --- LIBRERÍA PARA SMS TEMPORALES ---
+try:
+    from tempnumber import TempNumberClient
+except ImportError:
+    print("⚠️ Librería 'tempnumber' no instalada. Los comandos .sms y .code no funcionarán.")
+
 # ============ CONFIGURACIÓN ============
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
 if not TOKEN:
@@ -32,7 +38,6 @@ START_IMAGE = "https://i.imgur.com/RHvnM05.jpg"
 OWNER_ID = 6073662581 
 ADMIN_IDS = [6073662581] 
 
-# Configuración de Scamalytics (Agregar en Render > Environment)
 SCAM_USER = os.environ.get("SCAMALYTICS_USER")
 SCAM_KEY = os.environ.get("SCAMALYTICS_KEY")
 SCAM_HOST = os.environ.get("SCAMALYTICS_HOST", "api12.scamalytics.com")
@@ -285,9 +290,70 @@ def get_rango(user_id, nombre):
     if es_vip(user_id): return f"⭐ {nombre} » PREMIUM"
     return f"👤 {nombre} » FREE"
 
+# ============ NUEVOS COMANDOS SMS (Opción A - Gratis) ============
+async def sms_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
+    if not context.args: 
+        return await update.message.reply_text("❌ Uso: `.sms <país>` (Ej: `.sms United States`)")
+    
+    pais = " ".join(context.args)
+    msg = await update.message.reply_text(f"⏳ Buscando número para {pais}...")
+    
+    try:
+        client = TempNumberClient()
+        numeros = client.get_numbers(country_name=pais)
+        
+        if not numeros:
+            return await msg.edit_text(f"❌ No hay números disponibles para '{pais}'. Prueba con otro país (ej: United States, United Kingdom, Canada).")
+        
+        numero = numeros[0]["ToNumber"]
+        
+        texto = (
+            f"📱 <b>{NOMBRE_BOT} | Número Temporal</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>País:</b> {pais}\n"
+            f"➤ <b>Número:</b> <code>{numero}</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ Usa este número en la app que quieras verificar.\n"
+            f"➤ Luego escribe: <code>.code {numero}</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"⚠️ <i>Números públicos. No uses para cuentas importantes.</i>"
+        )
+        await msg.edit_text(texto, parse_mode='HTML')
+        
+    except Exception as e:
+        await msg.edit_text(f"❌ Error al obtener número: {e}")
+
+async def code_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
+    if not context.args: 
+        return await update.message.reply_text("❌ Uso: `.code <número>` (Ej: `.code +12544525112`)")
+    
+    numero = context.args[0]
+    msg = await update.message.reply_text(f"⏳ Revisando SMS para {numero}...")
+    
+    try:
+        client = TempNumberClient()
+        mensajes = client.get_messages(numero)
+        
+        if not mensajes:
+            return await msg.edit_text("📭 No hay mensajes nuevos para ese número. Espera un poco y vuelve a intentar.")
+        
+        texto = f"📨 <b>{NOMBRE_BOT} | SMS Recibidos</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        for m in mensajes[-3:]:
+            texto += f"➤ <b>De:</b> {m.get('FromNumber', 'Desconocido')}\n"
+            texto += f"➤ <b>Mensaje:</b> <code>{m.get('Messagebody', '')}</code>\n"
+            texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        
+        await msg.edit_text(texto, parse_mode='HTML')
+        
+    except Exception as e:
+        await msg.edit_text(f"❌ Error al revisar SMS: {e}")
+
 # ============ NUEVOS COMANDOS OSINT (IP Y RIESGO) ============
 async def myip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Le da al usuario un enlace para ver su IP real."""
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     
@@ -303,7 +369,6 @@ async def myip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(texto, parse_mode='HTML', disable_web_page_preview=True)
 
 async def risk_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Consulta el riesgo de una IP usando Scamalytics."""
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     
@@ -312,20 +377,16 @@ async def risk_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     ip = context.args[0]
     
-    # Verificar que tengamos las credenciales configuradas
     if not SCAM_USER or not SCAM_KEY:
         return await update.message.reply_text("❌ El bot no tiene configuradas las credenciales de Scamalytics. Contacta al administrador.")
 
     msg = await update.message.reply_text("⏳ Consultando riesgo de IP...")
-    
-    # Construir URL según documentación oficial
     url = f"https://{SCAM_HOST}/v3/{SCAM_USER}/?key={SCAM_KEY}&ip={ip}"
     
     try:
         response = requests.get(url, timeout=10)
         data = response.json()
         
-        # Verificar si la consulta fue exitosa
         if data.get("scamalytics", {}).get("status") == "ok":
             scam = data["scamalytics"]
             score = scam.get("scamalytics_score", 0)
@@ -334,7 +395,6 @@ async def risk_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             
             is_vpn = "✅ Sí" if proxy.get("is_vpn") else "❌ No"
             is_dc = "✅ Sí" if proxy.get("is_datacenter") else "❌ No"
-            is_tor = "✅ Sí" if proxy.get("is_tor") else "❌ No" # Algunos planes lo traen en x4bnet, pero lo dejamos por si acaso
             
             texto = (
                 f"🕵️ <b>{NOMBRE_BOT} | IP Risk</b>\n"
@@ -347,14 +407,11 @@ async def risk_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"➤ <b>Datacenter:</b> {is_dc}\n"
                 f"➤ <b>Proxy:</b> {'✅ Sí' if proxy.get('is_resproxy') else '❌ No'}\n"
                 f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                f"➤ <b>ISP:</b> {scam.get('scamalytics_isp', 'N/A') if scam.get('scamalytics_isp') != 'PREMIUM FIELD - upgrade to view' else 'Solo Premium'}\n"
-                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
                 f"〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
             )
             await msg.edit_text(texto, parse_mode='HTML', disable_web_page_preview=True)
         else:
-            error_msg = data.get("scamalytics", {}).get("status", "Error desconocido")
-            await msg.edit_text(f"❌ Error de la API: {error_msg}")
+            await msg.edit_text(f"❌ Error de la API: {data.get('scamalytics', {}).get('status', 'Desconocido')}")
             
     except Exception as e:
         await msg.edit_text(f"❌ Error al consultar: {e}")
@@ -962,7 +1019,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
     elif query.data == 'menu_tools':
-        tools_text = f"⚙️ <b>{NOMBRE_BOT} | Tools</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n1️⃣ `/gen` - Generar Tarjetas\n2️⃣ `/bin` - Consultar BIN\n3️⃣ `/me` - Ver tu Perfil\n4️⃣ `/check_gratis` - Validación Luhn\n5️⃣ `/mass1` - Verificador Masivo\n6️⃣ `/mislives` - Descargar LIVES\n7️⃣ `/daily` - Reclamar créditos\n8️⃣ `/buyvip` - Comprar VIP\n9️⃣ `/stealth` - Modo Incógnito\n🔟 `/dir` - Generar Dirección\n1️⃣1️⃣ `/down` - Descargar Video/Fotos\n1️⃣2️⃣ `.ip` - Info de IP\n1️⃣3️⃣ `.fake` - Identidad Falsa\n1️⃣4️⃣ `.info` - Info de Teléfono\n1️⃣5️⃣ `.myip` - Ver tu IP\n1️⃣6️⃣ `.risk` - Riesgo de IP\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Usa con <code>/</code> o <code>.</code></i>"
+        # NOTA: ESTE MENÚ SE ARREGLARÁ EN LA PRÓXIMA MEJORA (formato unificado)
+        tools_text = f"⚙️ <b>{NOMBRE_BOT} | Tools</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n1️⃣ `/gen` - Generar Tarjetas\n2️⃣ `/bin` - Consultar BIN\n3️⃣ `/me` - Ver tu Perfil\n4️⃣ `/check_gratis` - Validación Luhn\n5️⃣ `/mass1` - Verificador Masivo\n6️⃣ `/mislives` - Descargar LIVES\n7️⃣ `/daily` - Reclamar créditos\n8️⃣ `/buyvip` - Comprar VIP\n9️⃣ `/stealth` - Modo Incógnito\n🔟 `/dir` - Generar Dirección\n1️⃣1️⃣ `/down` - Descargar Video/Fotos\n1️⃣2️⃣ `.ip` - Info de IP\n1️⃣3️⃣ `.fake` - Identidad Falsa\n1️⃣4️⃣ `.info` - Info de Teléfono\n1️⃣5️⃣ `.myip` - Ver tu IP\n1️⃣6️⃣ `.risk` - Riesgo de IP\n1️⃣7️⃣ `.sms` - Número Temporal\n1️⃣8️⃣ `.code` - Leer SMS\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Usa con <code>/</code> o <code>.</code></i>"
         try: await query.message.edit_caption(caption=tools_text, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🚫 Back", callback_data='btn_back_main', api_kwargs={"style": "danger"})]]), parse_mode='HTML')
         except: pass
 
@@ -1007,6 +1065,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'info': await info_cmd(update, context)
         elif cmd == 'myip': await myip_cmd(update, context)
         elif cmd == 'risk': await risk_cmd(update, context)
+        elif cmd == 'sms': await sms_cmd(update, context)
+        elif cmd == 'code': await code_cmd(update, context)
 
 # ============ ARRANQUE ============
 async def post_init(application: Application) -> None:
@@ -1048,12 +1108,14 @@ def main():
     app.add_handler(CommandHandler("info", info_cmd))
     app.add_handler(CommandHandler("myip", myip_cmd))
     app.add_handler(CommandHandler("risk", risk_cmd))
+    app.add_handler(CommandHandler("sms", sms_cmd))
+    app.add_handler(CommandHandler("code", code_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 26.9 - IP Risk + Universal Downloader).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 27.0 - SMS + OSINT + Downloader).")
     try:
         app.run_polling()
     except Exception as e:
