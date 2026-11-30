@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 30.0 - Correo Temporal (fake-email.pro API) + OSINT + Downloader
+Versión 31.0 - Correo Temporal (temp-mail.org sin API Key) + OSINT + Downloader
 """
 
 import re
@@ -26,18 +26,16 @@ from telegram.ext import (
 )
 from telegram.request import HTTPXRequest
 
-# --- LIBRERÍA PARA CORREO TEMPORAL (fake-email.pro) ---
+# --- LIBRERÍA PARA CORREO TEMPORAL (temp-mail.org vía tempmail3) ---
 try:
-    from fake_email_pro import FakeEmail, WaitTimeoutError, QuotaExhaustedError
+    from tempmail import TempMailClient
 except ImportError:
-    print("⚠️ Librería 'fake-email-pro' no instalada. El comando .mail no funcionará.")
+    print("⚠️ Librería 'tempmail3' no instalada. El comando .mail no funcionará.")
 
 # ============ CONFIGURACIÓN ============
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
 if not TOKEN:
     raise ValueError("❌ Falta la variable de entorno TELEGRAM_TOKEN en Render")
-
-FAKE_EMAIL_KEY = os.environ.get("FAKE_EMAIL_API_KEY") # <--- NUEVA API KEY
 
 START_IMAGE = "https://i.imgur.com/RHvnM05.jpg"
 OWNER_ID = 6073662581
@@ -295,64 +293,62 @@ def get_rango(user_id, nombre):
     if es_vip(user_id): return f"⭐ {nombre} » PREMIUM"
     return f"👤 {nombre} » FREE"
 
-# ============ CORREO TEMPORAL (fake-email.pro) ============
+# ============ CORREO TEMPORAL (temp-mail.org vía tempmail3) ============
 async def mail_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Comando .mail: genera correo temporal con fake-email.pro."""
+    """Comando .mail: genera correo temporal con temp-mail.org (sin API Key)."""
     user = update.effective_user
     if esta_baneado(user.id):
         return await update.message.reply_text("🚫 Estás baneado.")
 
-    if not FAKE_EMAIL_KEY:
-        return await update.message.reply_text("❌ El bot no tiene configurada la API Key de fake-email.pro. Contacta al administrador.")
-
-    msg = await update.message.reply_text("⏳ Generando correo temporal (fake-email.pro)...")
+    msg = await update.message.reply_text("⏳ Generando correo temporal (temp-mail.org)...")
 
     try:
-        # Inicializar cliente
-        client = FakeEmail(api_key=FAKE_EMAIL_KEY)
+        # La librería tempmail3 no necesita API Key
+        client = TempMailClient()
         
-        # Crear buzón en un hilo separado para no bloquear el bucle de eventos
-        mailbox = await asyncio.to_thread(client.mailboxes.create)
-        address = mailbox.address
+        # Crear buzón en un hilo separado para no bloquear
+        box = await asyncio.to_thread(client.new_mailbox)
+        address = box["mailbox"]
 
         # Mensaje inicial con el correo y botón de espera
         texto = (
             f"✅ <b>Correo Temporal Generado</b>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"📧 Correo: <code>{address}</code>\n"
-            f"⚙️ Proveedor: fake-email.pro\n"
+            f"⚙️ Proveedor: temp-mail.org\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"⏳ <b>Esperando correo...</b> (máx. 5 min)\n"
             f"⚠️ <i>Si no llega, la plataforma destino puede estar bloqueando este dominio temporal.</i>"
         )
         
         kb = [[InlineKeyboardButton("🔎 Esperando Código...", callback_data="noop")]]
-
         sent_msg = await msg.edit_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
 
         # Iniciar monitoreo en segundo plano
         context.application.create_task(
-            monitor_mail_fake_email(context, client, address, update.message.chat_id, sent_msg.message_id)
+            monitor_mail_tempmail3(context, client, address, update.message.chat_id, sent_msg.message_id)
         )
 
-    except QuotaExhaustedError:
-        await msg.edit_text("❌ Se ha agotado la cuota mensual de correos gratuitos de fake-email.pro. Intenta el próximo mes o configura un plan PRO.")
     except Exception as e:
         print(f"[mail_cmd] Error fatal: {e}")
         await msg.edit_text("❌ No se pudo generar el correo. El servicio puede estar fallando, intenta más tarde.")
 
 
-async def monitor_mail_fake_email(context: ContextTypes.DEFAULT_TYPE, client: FakeEmail, address: str, chat_id: int, message_id: int):
-    """Tarea en segundo plano: espera correo usando fake-email.pro y edita el mensaje original."""
+async def monitor_mail_tempmail3(context: ContextTypes.DEFAULT_TYPE, client: TempMailClient, address: str, chat_id: int, message_id: int):
+    """Tarea en segundo plano: espera correo usando tempmail3 y edita el mensaje original."""
     try:
-        # wait_for_message ya extrae el código automáticamente en el servidor
-        message = await asyncio.to_thread(
-            client.wait_for_message,
-            address,
-            timeout=300  # 5 minutos
+        # wait_for_code ya busca y extrae el código automáticamente (4-8 dígitos)
+        code_msg = await asyncio.to_thread(
+            client.wait_for_code,
+            timeout_secs=300  # 5 minutos
         )
         
-        code = getattr(message, 'code', None) or "No detectado"
+        if code_msg and "code" in code_msg:
+            code = code_msg["code"]
+            subject = code_msg.get("subject", "Sin asunto")
+        else:
+            code = "No detectado"
+            subject = "Sin asunto"
 
         # Editar mensaje original con el código
         nuevo_texto = (
@@ -362,7 +358,7 @@ async def monitor_mail_fake_email(context: ContextTypes.DEFAULT_TYPE, client: Fa
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"🔑 <b>Código:</b> <code>{code}</code>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"📩 <i>Asunto:</i> <code>{message.subject[:60]}</code>"
+            f"📩 <i>Asunto:</i> <code>{subject[:60]}</code>"
         )
         
         nuevo_kb = [[InlineKeyboardButton("✅ Código Listo", callback_data="noop")]]
@@ -375,7 +371,7 @@ async def monitor_mail_fake_email(context: ContextTypes.DEFAULT_TYPE, client: Fa
             parse_mode='HTML'
         )
 
-    except WaitTimeoutError:
+    except TimeoutError:
         # Tiempo agotado sin recibir correo
         try:
             await context.bot.edit_message_text(
@@ -395,7 +391,7 @@ async def monitor_mail_fake_email(context: ContextTypes.DEFAULT_TYPE, client: Fa
         except Exception:
             pass
     except Exception as e:
-        print(f"[monitor_mail_fake_email] Error: {e}")
+        print(f"[monitor_mail_tempmail3] Error: {e}")
         try:
             await context.bot.edit_message_text(
                 chat_id=chat_id,
@@ -1194,7 +1190,7 @@ def main():
 
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
 
-    print("🌸 Bot Sukuna Chk iniciado (Versión 30.0 - fake-email.pro API).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 31.0 - temp-mail.org sin API Key).")
     try:
         app.run_polling()
     except Exception as e:
