@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 28.0 - SMS Interactivo (Plataforma → País → Número → Recepción Automática) + OSINT + Descargador Universal
+Versión 28.1 - SMS Interactivo (Plataforma → País → Número → Recepción Automática) + OSINT + Descargador Universal
 """
 
 import re
@@ -330,7 +330,8 @@ async def sms_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"📱 <b>{NOMBRE_BOT} | Número Temporal</b>\n"
         f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         f"➤ Selecciona la plataforma que quieres verificar.\n\n"
-        f"⚠️ <i>Los números gratuitos son públicos. La plataforma elegida solo se usa como etiqueta visual; los SMS de cualquier servicio pueden llegar al mismo número.</i>",
+        f"⚠️ <i>Los números gratuitos son públicos. La plataforma elegida solo se usa como etiqueta visual; los SMS de cualquier servicio pueden llegar al mismo número.</i>\n\n"
+        f"⏳ <i>Nota: si el bot estuvo inactivo, puede tardar hasta 1 minuto en responder (limitación del hosting gratuito).</i>",
         reply_markup=InlineKeyboardMarkup(keyboard),
         parse_mode='HTML'
     )
@@ -421,7 +422,8 @@ async def sms_country_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE)
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"⏳ <b>Monitoreando en segundo plano</b> (máx. 5 min)...\n"
             f"Cuando llegue un SMS, te lo enviaré automáticamente a este chat.\n\n"
-            f"⚠️ <i>Como el número es público, pueden llegar SMS de otras plataformas. Verifica el contenido antes de usarlo.</i>",
+            f"⚠️ <i>Como el número es público, pueden llegar SMS de otras plataformas. Verifica el contenido antes de usarlo.</i>\n"
+            f"⚠️ <i>Si el bot se durmió por inactividad, el monitoreo se detendrá y no recibirás el código. Mantén el chat activo.</i>",
             parse_mode='HTML'
         )
 
@@ -1202,8 +1204,26 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'info': await info_cmd(update, context)
         elif cmd == 'myip': await myip_cmd(update, context)
         elif cmd == 'risk': await risk_cmd(update, context)
-        elif cmd == 'sms': await sms_start(update, context)
-        # ⚠️ Nota: 'code' se eliminó porque ahora la recepción es automática en segundo plano.
+        # ⚠️ 'sms' se maneja con el ConversationHandler, NO aquí (evita doble ejecución).
+
+# ============ ERROR HANDLER GLOBAL ============
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Maneja errores globales para evitar que inunden los logs."""
+    import telegram
+    if isinstance(context.error, telegram.error.Conflict):
+        print(
+            "⚠️ Conflicto de getUpdates: probablemente hay otra instancia del bot "
+            "corriendo con el mismo token. Si persiste más de 1 minuto, reinicia el "
+            "servicio en Render o verifica que no tengas el bot corriendo en local."
+        )
+        return
+    if isinstance(context.error, telegram.error.NetworkError):
+        print(f"⚠️ Error de red (PTB reintentará automáticamente): {context.error}")
+        return
+    if isinstance(context.error, telegram.error.TimedOut):
+        print(f"⚠️ Timeout de Telegram (se reintentará): {context.error}")
+        return
+    print(f"❌ Error inesperado: {type(context.error).__name__}: {context.error}")
 
 # ============ ARRANQUE ============
 async def post_init(application: Application) -> None:
@@ -1222,6 +1242,7 @@ def main():
 
     request = HTTPXRequest(connect_timeout=20.0, read_timeout=20.0)
     app = Application.builder().token(TOKEN).request(request).post_init(post_init).build()
+    app.add_error_handler(error_handler)
 
     # ============ SMS INTERACTIVO (ConversationHandler) ============
     sms_conv = ConversationHandler(
@@ -1237,8 +1258,12 @@ def main():
                 CallbackQueryHandler(sms_country_chosen, pattern=r"^smscountry_|^sms_cancel$")
             ],
         },
-        fallbacks=[CommandHandler("cancel", lambda u, c: ConversationHandler.END)],
+        fallbacks=[
+            CommandHandler("cancel", lambda u, c: ConversationHandler.END),
+            MessageHandler(filters.Regex(r'^\.(?!sms\b)'), lambda u, c: ConversationHandler.END),
+        ],
         allow_reentry=True,
+        per_message=False,  # Silencia el PTBUserWarning; es lo correcto para botones inline
     )
     app.add_handler(sms_conv)
 
@@ -1270,7 +1295,7 @@ def main():
 
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
 
-    print("🌸 Bot Sukuna Chk iniciado (Versión 28.0 - SMS Interactivo + OSINT + Downloader).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 28.1 - SMS Interactivo + OSINT + Downloader).")
     try:
         app.run_polling()
     except Exception as e:
