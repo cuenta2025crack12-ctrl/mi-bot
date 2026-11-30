@@ -1,8 +1,9 @@
 python-telegram-bot
 Flask
 requests
-phonenumbers
 faker
 yt-dlp
 gallery-dl
 curl_cffi
+phonenumbers
+tempnumber
