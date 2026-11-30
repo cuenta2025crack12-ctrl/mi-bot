@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 26.7 - Estilo original + Luhn garantizado + Fix Re-Gen en .gen
+Versión 26.8 - OSINT (.ip, .fake, .info) + Descargador Universal con Audio
 """
 
 import re
@@ -15,6 +15,8 @@ import shutil
 import threading
 import asyncio
 import requests
+import phonenumbers
+from phonenumbers import geocoder, carrier
 from datetime import datetime, timedelta
 from flask import Flask
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
@@ -36,6 +38,7 @@ NOMBRE_BOT = "Sukuna Chk"
 
 # ============ COLA DE DESCARGAS ============
 cola_descargas = asyncio.Queue()
+archivos_audio = {} # Guarda temporalmente los videos para extraer audio
 
 # ============ SERVIDOR WEB PARA RENDER ============
 web_app = Flask(__name__)
@@ -471,9 +474,85 @@ async def unban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("❌ Error al desbanear usuario.")
     except: await update.message.reply_text("❌ ID inválido.")
 
+# ============ NUEVOS COMANDOS OSINT ============
+async def ip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
+    if not context.args: return await update.message.reply_text("❌ Uso: `.ip <dirección_ip>`")
+    
+    ip = context.args[0]
+    msg = await update.message.reply_text("⏳ Consultando IP...")
+    try:
+        res = requests.get(f"http://ip-api.com/json/{ip}?fields=status,message,country,regionName,city,isp,org,as,query,timezone,lat,lon", timeout=5).json()
+        if res['status'] == 'success':
+            texto = f"🌐 <b>{NOMBRE_BOT} | IP Lookup</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>IP:</b> <code>{res['query']}</code>\n➤ <b>País:</b> {res['country']}\n➤ <b>Región:</b> {res['regionName']}\n➤ <b>Ciudad:</b> {res['city']}\n➤ <b>ISP:</b> {res['isp']}\n➤ <b>Org:</b> {res['org']}\n➤ <b>Zona Horaria:</b> {res['timezone']}\n➤ <b>Coordenadas:</b> {res['lat']}, {res['lon']}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
+            await msg.edit_text(texto, parse_mode='HTML')
+        else:
+            await msg.edit_text(f"❌ Error: {res.get('message', 'IP no válida')}")
+    except Exception as e:
+        await msg.edit_text(f"❌ Error al consultar IP: {e}")
+
+async def fake_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
+    if not context.args: return await update.message.reply_text("❌ Uso: `.fake <país>` (Ej: es, us, mx)")
+    
+    codigo = context.args[0].lower()
+    locales = {'es': 'es_ES', 'us': 'en_US', 'mx': 'es_MX', 'co': 'es_CO', 'ar': 'es_AR', 'br': 'pt_BR', 'fr': 'fr_FR', 'de': 'de_DE', 'it': 'it_IT', 'uk': 'en_GB'}
+    locale = locales.get(codigo, 'es_ES')
+    
+    try:
+        from faker import Faker
+        fake = Faker(locale)
+        
+        # Generar tarjeta válida por Luhn
+        tarjeta_base = "4" + "".join(str(random.randint(0, 9)) for _ in range(14))
+        total = sum((int(d) * 2 - 9 if int(d)*2 > 9 else int(d)*2) if i%2==0 else int(d) for i,d in enumerate(tarjeta_base[::-1]))
+        digito_control = (10 - (total % 10)) % 10
+        tarjeta_completa = f"{tarjeta_base}{digito_control}"
+        
+        texto = f"🕵️ <b>{NOMBRE_BOT} | Fake Identity</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        texto += f"➤ <b>Nombre:</b> {fake.name()}\n"
+        texto += f"➤ <b>Dirección:</b> {fake.address().replace(chr(10), ', ')}\n"
+        texto += f"➤ <b>Teléfono:</b> {fake.phone_number()}\n"
+        texto += f"➤ <b>Email:</b> {fake.email()}\n"
+        texto += f"➤ <b>Nacimiento:</b> {fake.date_of_birth().strftime('%d/%m/%Y')}\n"
+        texto += f"➤ <b>Tarjeta (Luhn):</b> <code>{tarjeta_completa}</code>\n"
+        texto += f"➤ <b>CVV:</b> {random.randint(100, 999)} | <b>Exp:</b> {random.randint(1,12):02d}/{random.randint(25,30)}\n"
+        texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
+        
+        await update.message.reply_text(texto, parse_mode='HTML')
+    except Exception as e:
+        await update.message.reply_text(f"❌ Error: {e}")
+
+async def info_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
+    if not context.args: return await update.message.reply_text("❌ Uso: `.info +1234567890` (Incluye código de país)")
+    
+    numero = context.args[0]
+    try:
+        parsed = phonenumbers.parse(numero, None)
+        if phonenumbers.is_valid_number(parsed):
+            region = geocoder.description_for_number(parsed, "es")
+            operador = carrier.name_for_number(parsed, "es")
+            tipo = "Móvil" if phonenumbers.number_type(parsed) == phonenumbers.PhoneNumberType.MOBILE else "Fijo/Desconocido"
+            
+            texto = f"📱 <b>{NOMBRE_BOT} | Phone Info</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            texto += f"➤ <b>Número:</b> <code>{numero}</code>\n"
+            texto += f"➤ <b>País:</b> {region}\n"
+            texto += f"➤ <b>Operador:</b> {operador or 'Desconocido'}\n"
+            texto += f"➤ <b>Tipo:</b> {tipo}\n"
+            texto += f"➤ <b>Formato:</b> {phonenumbers.format_number(parsed, phonenumbers.PhoneNumberFormat.INTERNATIONAL)}\n"
+            texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
+            await update.message.reply_text(texto, parse_mode='HTML')
+        else:
+            await update.message.reply_text("❌ El número no es válido o no tiene código de país.")
+    except Exception as e:
+        await update.message.reply_text(f"❌ Error: {e}")
+
 # ============ COLA DE DESCARGAS Y DESCARGADOR ============
 async def descargar_worker():
-    """Worker que procesa la cola de descargas una por una"""
     while True:
         update, context, url, user = await cola_descargas.get()
         try:
@@ -500,98 +579,51 @@ async def down_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await cola_descargas.put((update, context, url, user))
 
 async def ejecutar_descarga(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str, user):
-    """Función real de descarga"""
     msg = await update.message.reply_text("⏳ Procesando tu descarga...")
     timestamp = int(time.time())
     
-    titulo = "Contenido de TikTok"
-    descripcion = ""
+    titulo = "Contenido"
     archivo_salida = None
     carpeta_salida = None
 
     try:
-        if "tiktok.com" in url:
-            carpeta_salida = f"media_{user.id}_{timestamp}"
-            try:
-                comando = ["gallery-dl", "--dest", carpeta_salida, url]
-                subprocess.run(comando, check=True, capture_output=True, timeout=120)
-                
-                fotos = []; videos = []; otros = []
-                for root, dirs, files in os.walk(carpeta_salida):
-                    for file in files:
-                        ruta = os.path.join(root, file)
-                        if file.endswith(('.jpg', '.jpeg', '.png')): fotos.append(ruta)
-                        elif file.endswith('.webp'): otros.append(ruta)
-                        elif file.endswith('.mp4'): videos.append(ruta)
-                        else: otros.append(ruta)
-                
-                if fotos:
-                    if len(fotos) > 1:
-                        media_group = []
-                        for i, ruta_foto in enumerate(fotos[:10]): 
-                            caption = f"🖼️ <b>{titulo}</b>" if i == 0 else ""
-                            media_group.append(InputMediaPhoto(media=open(ruta_foto, 'rb'), caption=caption, parse_mode='HTML'))
-                        await update.message.reply_media_group(media=media_group)
-                    else:
-                        await update.message.reply_photo(photo=open(fotos[0], 'rb'), caption=f"🖼️ <b>{titulo}</b>", parse_mode='HTML')
-                    await msg.delete(); return
-                
-                if otros:
-                    for ruta_otro in otros:
-                        archivo_gif = f"animado_{user.id}_{timestamp}.gif"
-                        comando_ffmpeg = ["ffmpeg", "-i", ruta_otro, "-vf", "fps=15,scale=320:-1:flags=lanczos", archivo_gif, "-y"]
-                        try:
-                            subprocess.run(comando_ffmpeg, check=True, capture_output=True, timeout=60)
-                            await update.message.reply_animation(animation=open(archivo_gif, 'rb'), caption=f"✨ <b>{titulo}</b>")
-                            os.remove(archivo_gif)
-                        except Exception as e: print(f"Error convirtiendo a GIF: {e}")
-                    await msg.delete(); return
+        # Lógica unificada para yt-dlp (TikTok, IG, YT, etc)
+        archivo_salida = f"video_{user.id}_{timestamp}.mp4"
+        
+        # Intentar obtener metadatos
+        try:
+            meta_json = subprocess.run(["yt-dlp", "--dump-json", "--no-download", url], capture_output=True, text=True, timeout=30)
+            if meta_json.returncode == 0:
+                data = json.loads(meta_json.stdout)
+                titulo = data.get('title', 'Video')
+        except: pass
 
-                if videos: archivo_salida = videos[0]
-            except: pass
-
-        if not archivo_salida or not os.path.exists(archivo_salida):
-            archivo_salida = f"video_{user.id}_{timestamp}.mp4"
-            try:
-                meta_json = subprocess.run(["yt-dlp", "--impersonate", "chrome", "--dump-json", "--no-download", url], capture_output=True, text=True, timeout=30)
-                if meta_json.returncode == 0:
-                    data = json.loads(meta_json.stdout)
-                    titulo = data.get('title', 'Video de TikTok')
-                    descripcion = data.get('description', '')
-                    if descripcion and len(descripcion) > 500: descripcion = descripcion[:500] + "..."
-            except: pass
-
-            comando = ["yt-dlp", "--impersonate", "chrome", "--format", "b", "--no-warnings", "-o", archivo_salida, url]
-            subprocess.run(comando, check=True, capture_output=True, timeout=120)
+        # Descargar video
+        comando = ["yt-dlp", "--format", "b", "--no-warnings", "-o", archivo_salida, url]
+        subprocess.run(comando, check=True, capture_output=True, timeout=120)
 
         if os.path.exists(archivo_salida):
-            archivo_audio = f"audio_{user.id}_{timestamp}.mp3"
-            archivo_arreglado = f"fixed_{archivo_salida}"
-            comando_ffmpeg = ["ffmpeg", "-i", archivo_salida, "-vf", "fps=30", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-b:a", "192k", archivo_arreglado]
-            try:
-                subprocess.run(comando_ffmpeg, check=True, capture_output=True, timeout=60)
-                os.remove(archivo_salida); archivo_salida = archivo_arreglado
-            except: pass
-
-            comando_extraer_audio = ["ffmpeg", "-i", archivo_salida, "-q:a", "0", "-map", "a", archivo_audio]
-            try: subprocess.run(comando_extraer_audio, check=True, capture_output=True, timeout=60)
-            except: pass
-
-            caption_final = f"🎬 <b>{titulo}</b>"
-            if descripcion: caption_final += f"\n\n📝 {descripcion}"
-            caption_final += f"\n\n〰️ Req By: {user.first_name}"
+            # Guardar ruta del archivo temporalmente en la memoria para el botón de audio
+            archivos_audio[f"{user.id}_{timestamp}"] = archivo_salida
             
-            await update.message.reply_video(video=open(archivo_salida, 'rb'), caption=caption_final, parse_mode='HTML')
-            if os.path.exists(archivo_audio):
-                await update.message.reply_audio(audio=open(archivo_audio, 'rb'), caption=f"🎵 Audio extraído: {titulo[:50]}...")
-                os.remove(archivo_audio)
-            os.remove(archivo_salida); await msg.delete()
+            caption = f"🎬 <b>{titulo}</b>\n\n〰️ Req By: {user.first_name}"
+            kb = [[InlineKeyboardButton("🎵 Extraer Audio", callback_data=f"audio_{user.id}_{timestamp}")]]
+            
+            await update.message.reply_video(video=open(archivo_salida, 'rb'), caption=caption, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
+            await msg.delete()
+            
+            # Opcional: Borrar el archivo después de 5 minutos para no llenar el servidor
+            await asyncio.sleep(300) 
+            if os.path.exists(archivo_salida):
+                os.remove(archivo_salida)
+                archivos_audio.pop(f"{user.id}_{timestamp}", None)
         else: 
             await msg.edit_text("❌ No se pudo descargar el contenido.")
     except subprocess.TimeoutExpired: 
         await msg.edit_text("❌ El archivo es muy grande o la conexión es lenta.")
     except Exception as e: 
-        await msg.edit_text(f"❌ Error inesperado al descargar: {e}")
+        await msg.edit_text(f"❌ Error inesperado: {e}")
+        if archivo_salida and os.path.exists(archivo_salida): os.remove(archivo_salida)
     finally:
         if carpeta_salida and os.path.exists(carpeta_salida):
             shutil.rmtree(carpeta_salida, ignore_errors=True)
@@ -756,7 +788,21 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try: await query.message.edit_text(texto, reply_markup=query.message.reply_markup, parse_mode='HTML')
         except: 
             await query.message.reply_text(texto, parse_mode='HTML')
-        
+            
+    elif query.data.startswith('audio_'):
+        key = query.data.replace('audio_', '')
+        if key in archivos_audio and os.path.exists(archivos_audio[key]):
+            await query.answer("⏳ Extrayendo audio...")
+            archivo_audio = f"audio_{key}.mp3"
+            try:
+                subprocess.run(["ffmpeg", "-i", archivos_audio[key], "-q:a", "0", "-map", "a", archivo_audio, "-y"], check=True, capture_output=True, timeout=60)
+                await query.message.reply_audio(audio=open(archivo_audio, 'rb'), caption="🎵 Audio extraído")
+                os.remove(archivo_audio)
+            except Exception as e:
+                await query.message.reply_text(f"❌ Error extrayendo audio: {e}")
+        else:
+            await query.answer("❌ El video ya expiró o fue borrado del servidor.", show_alert=True)
+
     elif query.data == 'owner_panel': await owner_panel(update, context)
     elif query.data == 'admin_broadcast':
         texto_instruccion = (
@@ -843,7 +889,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
     elif query.data == 'menu_tools':
-        tools_text = f"⚙️ <b>{NOMBRE_BOT} | Tools</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n1️⃣ `/gen` - Generar Tarjetas\n2️⃣ `/bin` - Consultar BIN\n3️⃣ `/me` - Ver tu Perfil\n4️⃣ `/check_gratis` - Validación Luhn\n5️⃣ `/mass1` - Verificador Masivo\n6️⃣ `/mislives` - Descargar LIVES\n7️⃣ `/daily` - Reclamar créditos\n8️⃣ `/buyvip` - Comprar VIP\n9️⃣ `/stealth` - Modo Incógnito\n🔟 `/dir` - Generar Dirección\n1️⃣1️⃣ `/down` - Descargar Video/Fotos\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Usa con <code>/</code> o <code>.</code></i>"
+        tools_text = f"⚙️ <b>{NOMBRE_BOT} | Tools</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n1️⃣ `/gen` - Generar Tarjetas\n2️⃣ `/bin` - Consultar BIN\n3️⃣ `/me` - Ver tu Perfil\n4️⃣ `/check_gratis` - Validación Luhn\n5️⃣ `/mass1` - Verificador Masivo\n6️⃣ `/mislives` - Descargar LIVES\n7️⃣ `/daily` - Reclamar créditos\n8️⃣ `/buyvip` - Comprar VIP\n9️⃣ `/stealth` - Modo Incógnito\n🔟 `/dir` - Generar Dirección\n1️⃣1️⃣ `/down` - Descargar Video/Fotos\n1️⃣2️⃣ `.ip` - Info de IP\n1️⃣3️⃣ `.fake` - Identidad Falsa\n1️⃣4️⃣ `.info` - Info de Teléfono\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Usa con <code>/</code> o <code>.</code></i>"
         try: await query.message.edit_caption(caption=tools_text, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🚫 Back", callback_data='btn_back_main', api_kwargs={"style": "danger"})]]), parse_mode='HTML')
         except: pass
 
@@ -855,7 +901,6 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         cmd = partes_texto[0]
         context.args = partes_texto[1:]
         
-        # --- FIX PARA EL RE-GEN ---
         if cmd == 'gen':
             if context.args:
                 arg_completo = " ".join(context.args).replace('/', '|')
@@ -866,11 +911,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     if cantidad > 50: cantidad = 50
                     partes = partes[:-1]
                 arg = "|".join(partes)
-                # Guardar datos para el botón Re-Gen
                 ultimo_gen[update.effective_user.id] = {"arg": arg, "cantidad": cantidad}
             await gen_cmd(update, context)
-        # --------------------------
-        
+            
         elif cmd == 'me': await me_cmd(update, context)
         elif cmd == 'bin': await bin_cmd(update, context)
         elif cmd == 'cmds': await cmds_cmd(update, context)
@@ -886,6 +929,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'down': await down_cmd(update, context)
         elif cmd == 'ban': await ban_cmd(update, context)
         elif cmd == 'unban': await unban_cmd(update, context)
+        elif cmd == 'ip': await ip_cmd(update, context)
+        elif cmd == 'fake': await fake_cmd(update, context)
+        elif cmd == 'info': await info_cmd(update, context)
 
 # ============ ARRANQUE ============
 async def post_init(application: Application) -> None:
@@ -922,12 +968,15 @@ def main():
     app.add_handler(CommandHandler("down", down_cmd))
     app.add_handler(CommandHandler("ban", ban_cmd))
     app.add_handler(CommandHandler("unban", unban_cmd))
+    app.add_handler(CommandHandler("ip", ip_cmd))
+    app.add_handler(CommandHandler("fake", fake_cmd))
+    app.add_handler(CommandHandler("info", info_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 26.7 - Fix Re-Gen).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 26.8 - OSINT + Universal Downloader).")
     try:
         app.run_polling()
     except Exception as e:
