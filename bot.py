@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 28.1 - SMS Interactivo (Plataforma → País → Número → Recepción Automática) + OSINT + Descargador Universal
+Versión 28.2 - SMS Interactivo (Filtro Anti-Spam + Edición en el mismo mensaje) + OSINT + Downloader
 """
 
 import re
@@ -67,6 +67,18 @@ PRIORITY_COUNTRIES = [
     "United States", "United Kingdom", "Canada", "France",
     "Germany", "Netherlands", "Spain", "Italy"
 ]
+
+# Diccionario de palabras clave para filtrar el spam
+SMS_KEYWORDS = {
+    "amazon": ["amazon", "amzn", "verification", "verifica", "code", "código"],
+    "whatsapp": ["whatsapp", "verification", "verifica", "code", "código"],
+    "telegram": ["telegram", "verification", "code", "código"],
+    "gmail": ["google", "gmail", "verification", "code", "código"],
+    "facebook": ["facebook", "meta", "verification", "code", "código"],
+    "tiktok": ["tiktok", "verification", "code", "código"],
+    "instagram": ["instagram", "ig", "verification", "code", "código"],
+    "twitter": ["twitter", "x corp", "verification", "code", "código"]
+}
 
 # ============ COLA DE DESCARGAS ============
 cola_descargas = asyncio.Queue()
@@ -390,7 +402,7 @@ async def sms_platform_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 
 async def sms_country_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Después de elegir país, obtener número e iniciar monitoreo."""
+    """Después de elegir país, obtener número e iniciar monitoreo con edición en el mismo mensaje."""
     query = update.callback_query
     await query.answer()
 
@@ -413,23 +425,26 @@ async def sms_country_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
         phone = numeros[0]["ToNumber"]
 
-        await query.edit_message_text(
+        # Mensaje inicial limpio con el número y un botón de espera
+        texto = (
             f"✅ <b>Número obtenido</b>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"📱 Número: <code>{phone}</code>\n"
             f"🌍 País: {country}\n"
-            f"🏷️ Etiqueta: {platform}\n"
+            f"🏷️ Etiqueta: {platform.capitalize()}\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"⏳ <b>Monitoreando en segundo plano</b> (máx. 5 min)...\n"
-            f"Cuando llegue un SMS, te lo enviaré automáticamente a este chat.\n\n"
-            f"⚠️ <i>Como el número es público, pueden llegar SMS de otras plataformas. Verifica el contenido antes de usarlo.</i>\n"
-            f"⚠️ <i>Si el bot se durmió por inactividad, el monitoreo se detendrá y no recibirás el código. Mantén el chat activo.</i>",
-            parse_mode='HTML'
+            f"⏳ <b>Esperando SMS...</b> (máx. 5 min)\n"
+            f"⚠️ <i>Solo se mostrarán SMS con palabras clave de {platform.capitalize()}.</i>"
         )
+        
+        kb = [[InlineKeyboardButton("🔎 Esperando Código...", callback_data="noop")]]
 
-        # Lanzar monitoreo en segundo plano
+        # Guardamos la referencia del mensaje para poder editarlo después
+        sent_msg = await query.edit_message_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
+
+        # Iniciar tarea en segundo plano pasándole el ID del mensaje a editar
         context.application.create_task(
-            monitor_sms(context, phone, platform, query.message.chat_id)
+            monitor_sms(context, phone, platform, query.message.chat_id, sent_msg.message_id)
         )
 
     except Exception as e:
@@ -439,54 +454,81 @@ async def sms_country_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE)
     return ConversationHandler.END
 
 
-async def monitor_sms(context: ContextTypes.DEFAULT_TYPE, phone: str, platform: str, chat_id: int):
-    """Tarea en segundo plano: consultar SMS cada 10 s durante 5 min."""
+async def monitor_sms(context: ContextTypes.DEFAULT_TYPE, phone: str, platform: str, chat_id: int, message_id: int):
+    """Tarea en segundo plano: filtra SMS por palabras clave y edita el mensaje original."""
     client = TempNumberClient()
     seen = set()
+    
+    # Obtener las palabras clave para la plataforma elegida
+    keywords = SMS_KEYWORDS.get(platform, ["verification", "code", "código", "verifica"])
 
-    for _ in range(30):  # 30 × 10 s = 5 min
+    for _ in range(30):  # 30 × 10 s = 5 minutos
         try:
             mensajes = await asyncio.to_thread(client.get_messages, phone)
 
             for m in mensajes:
-                msg_id = f"{m.get('FromNumber', '')}_{m.get('Messagebody', '')}"
+                body = m.get('Messagebody', '')
+                msg_id = f"{m.get('FromNumber', '')}_{body}"
+                
                 if msg_id in seen:
                     continue
                 seen.add(msg_id)
 
-                body = m.get('Messagebody', '')
-                sender = m.get('FromNumber', 'Desconocido')
+                # FILTRO: Ignorar SMS que no contengan palabras clave de la plataforma
+                body_lower = body.lower()
+                if not any(kw in body_lower for kw in keywords):
+                    continue
 
+                # Extraer código de verificación (4-8 dígitos)
                 match = re.search(r'\b(\d{4,8})\b', body)
-                code = match.group(1) if match else body
+                code = match.group(1) if match else "No detectado"
+
+                # Editar el mensaje original
+                nuevo_texto = (
+                    f"✅ <b>¡Código Recibido!</b>\n"
+                    f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                    f"📱 Número: <code>{phone}</code>\n"
+                    f"🏷️ Etiqueta: {platform.capitalize()}\n"
+                    f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                    f"🔑 <b>Código:</b> <code>{code}</code>\n"
+                    f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                    f"📩 <i>Msj original:</i> <code>{body[:60]}...</code>"
+                )
+                
+                nuevo_kb = [[InlineKeyboardButton("✅ Código Listo", callback_data="noop")]]
 
                 try:
-                    await context.bot.send_message(
+                    await context.bot.edit_message_text(
                         chat_id=chat_id,
-                        text=(
-                            f"📨 <b>SMS recibido</b>\n"
-                            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                            f"🏷️ Etiqueta: {platform}\n"
-                            f"📱 Número: <code>{phone}</code>\n"
-                            f"🔑 Código: <code>{code}</code>\n"
-                            f"📤 Remitente: {sender}\n"
-                            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                            f"⚠️ <i>Verifica que este código corresponda a la plataforma que necesitas.</i>"
-                        ),
+                        message_id=message_id,
+                        text=nuevo_texto,
+                        reply_markup=InlineKeyboardMarkup(nuevo_kb),
                         parse_mode='HTML'
                     )
-                except Exception as send_err:
-                    print(f"[monitor_sms] No se pudo enviar mensaje: {send_err}")
+                except Exception as edit_err:
+                    print(f"[monitor_sms] No se pudo editar mensaje: {edit_err}")
+                
+                return  # Detener el monitoreo tras el primer código válido
 
         except Exception as e:
             print(f"[monitor_sms] Error de consulta: {e}")
 
         await asyncio.sleep(10)
 
+    # Si se agota el tiempo sin recibir código, editar el mensaje para avisar
     try:
-        await context.bot.send_message(
+        await context.bot.edit_message_text(
             chat_id=chat_id,
-            text=f"⏰ El monitoreo del número <code>{phone}</code> ha finalizado (5 min). Si no recibiste el código, intenta con otro número.",
+            message_id=message_id,
+            text=(
+                f"⏰ <b>Tiempo agotado</b>\n"
+                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"📱 Número: <code>{phone}</code>\n"
+                f"🏷️ Etiqueta: {platform.capitalize()}\n"
+                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"No se recibió ningún SMS de <b>{platform.capitalize()}</b> en 5 minutos.\n"
+                f"Intenta con otro número."
+            ),
             parse_mode='HTML'
         )
     except Exception:
@@ -1039,7 +1081,14 @@ async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ============ MANEJADOR DE BOTONES ============
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query; await query.answer()
+    query = update.callback_query
+    
+    # Ignorar el botón "noop" de los SMS
+    if query.data == "noop":
+        await query.answer("⏳ Esperando SMS...")
+        return
+        
+    await query.answer()
     user = query.from_user
 
     if query.data == 'btn_regen_dir':
@@ -1263,7 +1312,7 @@ def main():
             MessageHandler(filters.Regex(r'^\.(?!sms\b)'), lambda u, c: ConversationHandler.END),
         ],
         allow_reentry=True,
-        per_message=False,  # Silencia el PTBUserWarning; es lo correcto para botones inline
+        per_message=False,
     )
     app.add_handler(sms_conv)
 
@@ -1295,7 +1344,7 @@ def main():
 
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
 
-    print("🌸 Bot Sukuna Chk iniciado (Versión 28.1 - SMS Interactivo + OSINT + Downloader).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 28.2 - Filtro Anti-Spam + Edición en el mismo mensaje).")
     try:
         app.run_polling()
     except Exception as e:
