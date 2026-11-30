@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 31.1 - Correo Temporal (Extracción Manual) + OSINT + Downloader
+Versión 31.2 - Correo Temporal (Búsqueda en Texto Crudo) + OSINT + Downloader
 """
 
 import re
@@ -333,22 +333,19 @@ async def mail_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def monitor_mail_tempmail3(context: ContextTypes.DEFAULT_TYPE, client: TempMailClient, address: str, chat_id: int, message_id: int):
     """Tarea en segundo plano: busca correos, extrae el código y edita el mensaje original."""
     
-    # Bucle de 5 minutos (30 intentos x 10 segundos)
-    for _ in range(30):
+    for _ in range(30): # 30 intentos x 10 segs = 5 minutos
         try:
-            # Obtenemos la lista de mensajes en crudo
+            # Obtenemos la lista de mensajes
             mensajes = await asyncio.to_thread(client.get_messages, address)
             
             if mensajes and len(mensajes) > 0:
-                # Tomamos el último mensaje recibido
                 ultimo_msg = mensajes[0]
                 
-                # Intentamos obtener el cuerpo del mensaje (puede variar según la librería)
-                cuerpo = str(ultimo_msg.get('body', '')) + " " + str(ultimo_msg.get('text', '')) + " " + str(ultimo_msg.get('intro', ''))
-                asunto = str(ultimo_msg.get('subject', 'Sin asunto'))
+                # Convertimos TODO el mensaje a texto (string) para buscar dentro de cualquier propiedad
+                texto_crudo = str(ultimo_msg)
                 
-                # Expresión regular para buscar un código de 4 a 8 dígitos
-                match = re.search(r'\b(\d{4,8})\b', cuerpo)
+                # Buscamos un código de 4 a 8 dígitos en todo el texto
+                match = re.search(r'\b(\d{4,8})\b', texto_crudo)
                 
                 if match:
                     code = match.group(1)
@@ -360,7 +357,7 @@ async def monitor_mail_tempmail3(context: ContextTypes.DEFAULT_TYPE, client: Tem
                         f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
                         f"🔑 <b>Código:</b> <code>{code}</code>\n"
                         f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                        f"📩 <i>Asunto:</i> <code>{asunto[:60]}</code>"
+                        f"📩 <i>(Código extraído del texto del correo)</i>"
                     )
                     nuevo_kb = [[InlineKeyboardButton("✅ Código Listo", callback_data="noop")]]
 
@@ -379,7 +376,7 @@ async def monitor_mail_tempmail3(context: ContextTypes.DEFAULT_TYPE, client: Tem
         # Esperar 10 segundos antes de volver a consultar
         await asyncio.sleep(10)
 
-    # Si pasan los 5 minutos y no se encontró código
+    # Si pasan los 5 minutos sin éxito
     try:
         await context.bot.edit_message_text(
             chat_id=chat_id,
@@ -389,8 +386,7 @@ async def monitor_mail_tempmail3(context: ContextTypes.DEFAULT_TYPE, client: Tem
                 f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
                 f"📧 Correo: <code>{address}</code>\n"
                 f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                f"Se recibió un correo, pero no se pudo detectar un código de 4 a 8 dígitos.\n"
-                f"Puede que el correo sea de bienvenida o tenga un formato distinto."
+                f"El correo no llegó o no contenía ningún número de 4 a 8 dígitos."
             ),
             parse_mode='HTML'
         )
@@ -1185,7 +1181,7 @@ def main():
 
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
 
-    print("🌸 Bot Sukuna Chk iniciado (Versión 31.1 - Extracción Manual de Correos).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 31.2 - Búsqueda en Texto Crudo).")
     try:
         app.run_polling()
     except Exception as e:
