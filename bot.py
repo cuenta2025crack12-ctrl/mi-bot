@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 28.2 - SMS Interactivo (Filtro Anti-Spam + Edición en el mismo mensaje) + OSINT + Downloader
+Versión 29.0 - Correo Temporal (Simple) + OSINT + Downloader
 """
 
 import re
@@ -26,11 +26,11 @@ from telegram.ext import (
 )
 from telegram.request import HTTPXRequest
 
-# --- LIBRERÍA PARA SMS TEMPORALES ---
+# --- LIBRERÍA PARA CORREO TEMPORAL ---
 try:
-    from tempnumber import TempNumberClient
+    from tempmail import TempMail
 except ImportError:
-    print("⚠️ Librería 'tempnumber' no instalada. Los comandos .sms no funcionarán.")
+    print("⚠️ Librería 'tempmail-multi' no instalada. El comando .mail no funcionará.")
 
 # ============ CONFIGURACIÓN ============
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
@@ -48,37 +48,6 @@ SCAM_HOST = os.environ.get("SCAMALYTICS_HOST", "api12.scamalytics.com")
 ultimo_gen = {}
 ultima_dir = {}
 NOMBRE_BOT = "Sukuna Chk"
-
-# ============ SMS INTERACTIVO: ESTADOS Y LISTAS ============
-SELECT_PLATFORM, SELECT_COUNTRY = range(2)
-
-PLATFORMS = [
-    ("🛒 Amazon", "amazon"),
-    ("💬 WhatsApp", "whatsapp"),
-    ("✈️ Telegram", "telegram"),
-    ("📧 Gmail", "gmail"),
-    ("📘 Facebook", "facebook"),
-    ("🎵 TikTok", "tiktok"),
-    ("📸 Instagram", "instagram"),
-    ("🐦 Twitter/X", "twitter"),
-]
-
-PRIORITY_COUNTRIES = [
-    "United States", "United Kingdom", "Canada", "France",
-    "Germany", "Netherlands", "Spain", "Italy"
-]
-
-# Diccionario de palabras clave para filtrar el spam
-SMS_KEYWORDS = {
-    "amazon": ["amazon", "amzn", "verification", "verifica", "code", "código"],
-    "whatsapp": ["whatsapp", "verification", "verifica", "code", "código"],
-    "telegram": ["telegram", "verification", "code", "código"],
-    "gmail": ["google", "gmail", "verification", "code", "código"],
-    "facebook": ["facebook", "meta", "verification", "code", "código"],
-    "tiktok": ["tiktok", "verification", "code", "código"],
-    "instagram": ["instagram", "ig", "verification", "code", "código"],
-    "twitter": ["twitter", "x corp", "verification", "code", "código"]
-}
 
 # ============ COLA DE DESCARGAS ============
 cola_descargas = asyncio.Queue()
@@ -324,215 +293,108 @@ def get_rango(user_id, nombre):
     if es_vip(user_id): return f"⭐ {nombre} » PREMIUM"
     return f"👤 {nombre} » FREE"
 
-# ============ SMS INTERACTIVO (Opción A - Gratis) ============
-async def sms_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Entrada: mostrar menú de plataformas."""
+# ============ CORREO TEMPORAL (Simple) ============
+async def mail_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Comando .mail: genera correo temporal y monitorea en segundo plano."""
     user = update.effective_user
     if esta_baneado(user.id):
-        await update.message.reply_text("🚫 Estás baneado.")
-        return ConversationHandler.END
+        return await update.message.reply_text("🚫 Estás baneado.")
 
-    keyboard = [
-        [InlineKeyboardButton(name, callback_data=f"plat_{code}")]
-        for name, code in PLATFORMS
-    ]
-    keyboard.append([InlineKeyboardButton("❌ Cancelar", callback_data="sms_cancel")])
-
-    await update.message.reply_text(
-        f"📱 <b>{NOMBRE_BOT} | Número Temporal</b>\n"
-        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-        f"➤ Selecciona la plataforma que quieres verificar.\n\n"
-        f"⚠️ <i>Los números gratuitos son públicos. La plataforma elegida solo se usa como etiqueta visual; los SMS de cualquier servicio pueden llegar al mismo número.</i>\n\n"
-        f"⏳ <i>Nota: si el bot estuvo inactivo, puede tardar hasta 1 minuto en responder (limitación del hosting gratuito).</i>",
-        reply_markup=InlineKeyboardMarkup(keyboard),
-        parse_mode='HTML'
-    )
-    return SELECT_PLATFORM
-
-
-async def sms_platform_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Después de elegir plataforma, consultar países con stock."""
-    query = update.callback_query
-    await query.answer()
-
-    if query.data == "sms_cancel":
-        await query.edit_message_text("❌ Operación cancelada.")
-        return ConversationHandler.END
-
-    platform_code = query.data.replace("plat_", "")
-    context.user_data['sms_platform'] = platform_code
-
-    await query.edit_message_text("⏳ Consultando países con números disponibles...")
+    msg = await update.message.reply_text("⏳ Generando correo temporal...")
 
     try:
-        client = TempNumberClient()
-        available = []
-        for country in PRIORITY_COUNTRIES:
-            try:
-                nums = await asyncio.to_thread(client.get_numbers, country_name=country)
-                if nums:
-                    available.append(country)
-            except Exception:
-                continue
+        # Crear cliente de correo temporal
+        tm = TempMail(provider="mailtm")  # mail.tm es el más estable
+        email_obj = tm.create()
+        address = email_obj.address
 
-        if not available:
-            await query.edit_message_text(
-                "❌ Actualmente no hay números disponibles en ningún país, intenta más tarde."
-            )
-            return ConversationHandler.END
-
-        keyboard = [
-            [InlineKeyboardButton(c, callback_data=f"smscountry_{c}")]
-            for c in available
-        ]
-        keyboard.append([InlineKeyboardButton("❌ Cancelar", callback_data="sms_cancel")])
-
-        await query.edit_message_text(
-            f"📱 Plataforma: <b>{platform_code}</b>\n\n"
-            f"🌍 <b>Selecciona el país</b> (solo los que tienen stock):",
-            reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode='HTML'
-        )
-        return SELECT_COUNTRY
-
-    except Exception as e:
-        print(f"[sms_platform_chosen] Error: {e}")
-        await query.edit_message_text("❌ No se pudo consultar los países, intenta más tarde.")
-        return ConversationHandler.END
-
-
-async def sms_country_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Después de elegir país, obtener número e iniciar monitoreo con edición en el mismo mensaje."""
-    query = update.callback_query
-    await query.answer()
-
-    if query.data == "sms_cancel":
-        await query.edit_message_text("❌ Operación cancelada.")
-        return ConversationHandler.END
-
-    country = query.data.replace("smscountry_", "")
-    platform = context.user_data.get('sms_platform', 'desconocida')
-
-    await query.edit_message_text(f"⏳ Obteniendo número de {country}...")
-
-    try:
-        client = TempNumberClient()
-        numeros = await asyncio.to_thread(client.get_numbers, country_name=country)
-
-        if not numeros:
-            await query.edit_message_text("❌ Este país se quedó sin stock, intenta con otro.")
-            return ConversationHandler.END
-
-        phone = numeros[0]["ToNumber"]
-
-        # Mensaje inicial limpio con el número y un botón de espera
+        # Mensaje inicial con el correo y botón de espera
         texto = (
-            f"✅ <b>Número obtenido</b>\n"
+            f"✅ <b>Correo Temporal Generado</b>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"📱 Número: <code>{phone}</code>\n"
-            f"🌍 País: {country}\n"
-            f"🏷️ Etiqueta: {platform.capitalize()}\n"
+            f"📧 Correo: <code>{address}</code>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"⏳ <b>Esperando SMS...</b> (máx. 5 min)\n"
-            f"⚠️ <i>Solo se mostrarán SMS con palabras clave de {platform.capitalize()}.</i>"
+            f"⏳ <b>Esperando correo...</b> (máx. 5 min)\n"
+            f"⚠️ <i>Los correos temporales son públicos. No los uses para cuentas importantes.</i>"
         )
         
         kb = [[InlineKeyboardButton("🔎 Esperando Código...", callback_data="noop")]]
 
-        # Guardamos la referencia del mensaje para poder editarlo después
-        sent_msg = await query.edit_message_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
+        sent_msg = await msg.edit_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
 
-        # Iniciar tarea en segundo plano pasándole el ID del mensaje a editar
+        # Iniciar monitoreo en segundo plano
         context.application.create_task(
-            monitor_sms(context, phone, platform, query.message.chat_id, sent_msg.message_id)
+            monitor_mail(context, tm, address, update.message.chat_id, sent_msg.message_id)
         )
 
     except Exception as e:
-        print(f"[sms_country_chosen] Error: {e}")
-        await query.edit_message_text("❌ No se pudo obtener el número, intenta más tarde.")
-
-    return ConversationHandler.END
+        print(f"[mail_cmd] Error: {e}")
+        await msg.edit_text("❌ No se pudo generar el correo, intenta más tarde.")
 
 
-async def monitor_sms(context: ContextTypes.DEFAULT_TYPE, phone: str, platform: str, chat_id: int, message_id: int):
-    """Tarea en segundo plano: filtra SMS por palabras clave y edita el mensaje original."""
-    client = TempNumberClient()
-    seen = set()
-    
-    # Obtener las palabras clave para la plataforma elegida
-    keywords = SMS_KEYWORDS.get(platform, ["verification", "code", "código", "verifica"])
-
-    for _ in range(30):  # 30 × 10 s = 5 minutos
-        try:
-            mensajes = await asyncio.to_thread(client.get_messages, phone)
-
-            for m in mensajes:
-                body = m.get('Messagebody', '')
-                msg_id = f"{m.get('FromNumber', '')}_{body}"
-                
-                if msg_id in seen:
-                    continue
-                seen.add(msg_id)
-
-                # FILTRO: Ignorar SMS que no contengan palabras clave de la plataforma
-                body_lower = body.lower()
-                if not any(kw in body_lower for kw in keywords):
-                    continue
-
-                # Extraer código de verificación (4-8 dígitos)
-                match = re.search(r'\b(\d{4,8})\b', body)
-                code = match.group(1) if match else "No detectado"
-
-                # Editar el mensaje original
-                nuevo_texto = (
-                    f"✅ <b>¡Código Recibido!</b>\n"
-                    f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                    f"📱 Número: <code>{phone}</code>\n"
-                    f"🏷️ Etiqueta: {platform.capitalize()}\n"
-                    f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                    f"🔑 <b>Código:</b> <code>{code}</code>\n"
-                    f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                    f"📩 <i>Msj original:</i> <code>{body[:60]}...</code>"
-                )
-                
-                nuevo_kb = [[InlineKeyboardButton("✅ Código Listo", callback_data="noop")]]
-
-                try:
-                    await context.bot.edit_message_text(
-                        chat_id=chat_id,
-                        message_id=message_id,
-                        text=nuevo_texto,
-                        reply_markup=InlineKeyboardMarkup(nuevo_kb),
-                        parse_mode='HTML'
-                    )
-                except Exception as edit_err:
-                    print(f"[monitor_sms] No se pudo editar mensaje: {edit_err}")
-                
-                return  # Detener el monitoreo tras el primer código válido
-
-        except Exception as e:
-            print(f"[monitor_sms] Error de consulta: {e}")
-
-        await asyncio.sleep(10)
-
-    # Si se agota el tiempo sin recibir código, editar el mensaje para avisar
+async def monitor_mail(context: ContextTypes.DEFAULT_TYPE, tm: TempMail, address: str, chat_id: int, message_id: int):
+    """Tarea en segundo plano: espera correo y edita el mensaje original con el código."""
     try:
+        # Esperar cualquier correo (timeout de 5 minutos)
+        msg = await asyncio.to_thread(
+            tm.wait_for_email,
+            timeout=300,
+            poll_interval=5
+        )
+        
+        # Extraer código del correo
+        code = tm.extract_code(msg) or "No detectado"
+
+        # Editar mensaje original con el código
+        nuevo_texto = (
+            f"✅ <b>¡Código Recibido!</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"📧 Correo: <code>{address}</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"🔑 <b>Código:</b> <code>{code}</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"📩 <i>Asunto:</i> <code>{msg.subject[:60]}</code>"
+        )
+        
+        nuevo_kb = [[InlineKeyboardButton("✅ Código Listo", callback_data="noop")]]
+
         await context.bot.edit_message_text(
             chat_id=chat_id,
             message_id=message_id,
-            text=(
-                f"⏰ <b>Tiempo agotado</b>\n"
-                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                f"📱 Número: <code>{phone}</code>\n"
-                f"🏷️ Etiqueta: {platform.capitalize()}\n"
-                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                f"No se recibió ningún SMS de <b>{platform.capitalize()}</b> en 5 minutos.\n"
-                f"Intenta con otro número."
-            ),
+            text=nuevo_texto,
+            reply_markup=InlineKeyboardMarkup(nuevo_kb),
             parse_mode='HTML'
         )
-    except Exception:
-        pass
+
+    except TimeoutError:
+        # Tiempo agotado sin recibir correo
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=message_id,
+                text=(
+                    f"⏰ <b>Tiempo agotado</b>\n"
+                    f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                    f"📧 Correo: <code>{address}</code>\n"
+                    f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                    f"No se recibió ningún correo en 5 minutos.\n"
+                    f"Intenta de nuevo con <code>.mail</code>."
+                ),
+                parse_mode='HTML'
+            )
+        except Exception:
+            pass
+    except Exception as e:
+        print(f"[monitor_mail] Error: {e}")
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=message_id,
+                text="❌ Ocurrió un error al monitorear el correo. Intenta de nuevo.",
+                parse_mode='HTML'
+            )
+        except Exception:
+            pass
 
 # ============ NUEVOS COMANDOS OSINT (IP Y RIESGO) ============
 async def myip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1083,9 +945,9 @@ async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     
-    # Ignorar el botón "noop" de los SMS
+    # Ignorar el botón "noop" del correo
     if query.data == "noop":
-        await query.answer("⏳ Esperando SMS...")
+        await query.answer("⏳ Esperando correo...")
         return
         
     await query.answer()
@@ -1208,7 +1070,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
     elif query.data == 'menu_tools':
-        tools_text = f"⚙️ <b>{NOMBRE_BOT} | Tools</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n1️⃣ `/gen` - Generar Tarjetas\n2️⃣ `/bin` - Consultar BIN\n3️⃣ `/me` - Ver tu Perfil\n4️⃣ `/check_gratis` - Validación Luhn\n5️⃣ `/mass1` - Verificador Masivo\n6️⃣ `/mislives` - Descargar LIVES\n7️⃣ `/daily` - Reclamar créditos\n8️⃣ `/buyvip` - Comprar VIP\n9️⃣ `/stealth` - Modo Incógnito\n🔟 `/dir` - Generar Dirección\n1️⃣1️⃣ `/down` - Descargar Video/Fotos\n1️⃣2️⃣ `.ip` - Info de IP\n1️⃣3️⃣ `.fake` - Identidad Falsa\n1️⃣4️⃣ `.info` - Info de Teléfono\n1️⃣5️⃣ `.myip` - Ver tu IP\n1️⃣6️⃣ `.risk` - Riesgo de IP\n1️⃣7️⃣ `.sms` - Número Temporal (interactivo)\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Usa con <code>/</code> o <code>.</code></i>"
+        tools_text = f"⚙️ <b>{NOMBRE_BOT} | Tools</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n1️⃣ `/gen` - Generar Tarjetas\n2️⃣ `/bin` - Consultar BIN\n3️⃣ `/me` - Ver tu Perfil\n4️⃣ `/check_gratis` - Validación Luhn\n5️⃣ `/mass1` - Verificador Masivo\n6️⃣ `/mislives` - Descargar LIVES\n7️⃣ `/daily` - Reclamar créditos\n8️⃣ `/buyvip` - Comprar VIP\n9️⃣ `/stealth` - Modo Incógnito\n🔟 `/dir` - Generar Dirección\n1️⃣1️⃣ `/down` - Descargar Video/Fotos\n1️⃣2️⃣ `.ip` - Info de IP\n1️⃣3️⃣ `.fake` - Identidad Falsa\n1️⃣4️⃣ `.info` - Info de Teléfono\n1️⃣5️⃣ `.myip` - Ver tu IP\n1️⃣6️⃣ `.risk` - Riesgo de IP\n1️⃣7️⃣ `.mail` - Correo Temporal\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Usa con <code>/</code> o <code>.</code></i>"
         try: await query.message.edit_caption(caption=tools_text, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🚫 Back", callback_data='btn_back_main', api_kwargs={"style": "danger"})]]), parse_mode='HTML')
         except: pass
 
@@ -1253,7 +1115,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'info': await info_cmd(update, context)
         elif cmd == 'myip': await myip_cmd(update, context)
         elif cmd == 'risk': await risk_cmd(update, context)
-        # ⚠️ 'sms' se maneja con el ConversationHandler, NO aquí (evita doble ejecución).
+        elif cmd == 'mail': await mail_cmd(update, context)
 
 # ============ ERROR HANDLER GLOBAL ============
 async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1293,29 +1155,6 @@ def main():
     app = Application.builder().token(TOKEN).request(request).post_init(post_init).build()
     app.add_error_handler(error_handler)
 
-    # ============ SMS INTERACTIVO (ConversationHandler) ============
-    sms_conv = ConversationHandler(
-        entry_points=[
-            CommandHandler("sms", sms_start),
-            MessageHandler(filters.Regex(r'^\.sms\b'), sms_start),
-        ],
-        states={
-            SELECT_PLATFORM: [
-                CallbackQueryHandler(sms_platform_chosen, pattern=r"^plat_|^sms_cancel$")
-            ],
-            SELECT_COUNTRY: [
-                CallbackQueryHandler(sms_country_chosen, pattern=r"^smscountry_|^sms_cancel$")
-            ],
-        },
-        fallbacks=[
-            CommandHandler("cancel", lambda u, c: ConversationHandler.END),
-            MessageHandler(filters.Regex(r'^\.(?!sms\b)'), lambda u, c: ConversationHandler.END),
-        ],
-        allow_reentry=True,
-        per_message=False,
-    )
-    app.add_handler(sms_conv)
-
     # ============ Resto de comandos ============
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("cmds", cmds_cmd))
@@ -1339,12 +1178,13 @@ def main():
     app.add_handler(CommandHandler("info", info_cmd))
     app.add_handler(CommandHandler("myip", myip_cmd))
     app.add_handler(CommandHandler("risk", risk_cmd))
+    app.add_handler(CommandHandler("mail", mail_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
 
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
 
-    print("🌸 Bot Sukuna Chk iniciado (Versión 28.2 - Filtro Anti-Spam + Edición en el mismo mensaje).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 29.0 - Correo Temporal Simple + OSINT + Downloader).")
     try:
         app.run_polling()
     except Exception as e:
