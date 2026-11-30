@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 29.0 - Correo Temporal (Simple) + OSINT + Downloader
+Versión 29.1 - Correo Temporal (Fallback Anti-Errores) + OSINT + Downloader
 """
 
 import re
@@ -293,7 +293,7 @@ def get_rango(user_id, nombre):
     if es_vip(user_id): return f"⭐ {nombre} » PREMIUM"
     return f"👤 {nombre} » FREE"
 
-# ============ CORREO TEMPORAL (Simple) ============
+# ============ CORREO TEMPORAL (Con Fallback) ============
 async def mail_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Comando .mail: genera correo temporal y monitorea en segundo plano."""
     user = update.effective_user
@@ -303,16 +303,44 @@ async def mail_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = await update.message.reply_text("⏳ Generando correo temporal...")
 
     try:
-        # Crear cliente de correo temporal
-        tm = TempMail(provider="mailtm")  # mail.tm es el más estable
-        email_obj = tm.create()
-        address = email_obj.address
+        tm = None
+        address = None
+        proveedor_usado = "desconocido"
+        
+        # Intentar primero con Mail.tm (por defecto)
+        try:
+            tm = TempMail(provider="mailtm")
+            email_obj = tm.create()
+            address = email_obj.address
+            proveedor_usado = "Mail.tm"
+        except Exception as e1:
+            print(f"[mail_cmd] Falló Mail.tm: {e1}")
+            await msg.edit_text("⚠️ Mail.tm falló, intentando con proveedor alternativo...")
+            
+            # Si falla, intentar con Guerrilla Mail
+            try:
+                tm = TempMail(provider="guerrilla")
+                email_obj = tm.create()
+                address = email_obj.address
+                proveedor_usado = "Guerrilla Mail"
+            except Exception as e2:
+                print(f"[mail_cmd] Falló Guerrilla Mail: {e2}")
+                # Último intento con 1secmail
+                try:
+                    tm = TempMail(provider="1secmail")
+                    email_obj = tm.create()
+                    address = email_obj.address
+                    proveedor_usado = "1secmail"
+                except Exception as e3:
+                    print(f"[mail_cmd] Falló 1secmail: {e3}")
+                    raise Exception("Todos los proveedores fallaron")
 
         # Mensaje inicial con el correo y botón de espera
         texto = (
             f"✅ <b>Correo Temporal Generado</b>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"📧 Correo: <code>{address}</code>\n"
+            f"⚙️ Proveedor: {proveedor_usado}\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"⏳ <b>Esperando correo...</b> (máx. 5 min)\n"
             f"⚠️ <i>Los correos temporales son públicos. No los uses para cuentas importantes.</i>"
@@ -328,8 +356,8 @@ async def mail_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     except Exception as e:
-        print(f"[mail_cmd] Error: {e}")
-        await msg.edit_text("❌ No se pudo generar el correo, intenta más tarde.")
+        print(f"[mail_cmd] Error fatal: {e}")
+        await msg.edit_text("❌ No se pudo generar el correo en ningún proveedor. Intenta de nuevo en unos minutos.")
 
 
 async def monitor_mail(context: ContextTypes.DEFAULT_TYPE, tm: TempMail, address: str, chat_id: int, message_id: int):
@@ -1184,7 +1212,7 @@ def main():
 
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
 
-    print("🌸 Bot Sukuna Chk iniciado (Versión 29.0 - Correo Temporal Simple + OSINT + Downloader).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 29.1 - Correo Temporal con Fallback).")
     try:
         app.run_polling()
     except Exception as e:
