@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 26.8 - OSINT (.ip, .fake, .info) + Descargador Universal con Audio
+Versión 26.9 - OSINT (IP Risk con Scamalytics) + Descargador Universal
 """
 
 import re
@@ -32,13 +32,18 @@ START_IMAGE = "https://i.imgur.com/RHvnM05.jpg"
 OWNER_ID = 6073662581 
 ADMIN_IDS = [6073662581] 
 
+# Configuración de Scamalytics (Agregar en Render > Environment)
+SCAM_USER = os.environ.get("SCAMALYTICS_USER")
+SCAM_KEY = os.environ.get("SCAMALYTICS_KEY")
+SCAM_HOST = os.environ.get("SCAMALYTICS_HOST", "api12.scamalytics.com")
+
 ultimo_gen = {}
 ultima_dir = {}
 NOMBRE_BOT = "Sukuna Chk"
 
 # ============ COLA DE DESCARGAS ============
 cola_descargas = asyncio.Queue()
-archivos_audio = {} # Guarda temporalmente los videos para extraer audio
+archivos_audio = {}
 
 # ============ SERVIDOR WEB PARA RENDER ============
 web_app = Flask(__name__)
@@ -280,6 +285,80 @@ def get_rango(user_id, nombre):
     if es_vip(user_id): return f"⭐ {nombre} » PREMIUM"
     return f"👤 {nombre} » FREE"
 
+# ============ NUEVOS COMANDOS OSINT (IP Y RIESGO) ============
+async def myip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Le da al usuario un enlace para ver su IP real."""
+    user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
+    
+    texto = (
+        f"🌐 <b>{NOMBRE_BOT} | Tu IP</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"➤ Para ver tu IP pública real, haz clic en el siguiente enlace:\n"
+        f"➤ <a href='https://ifconfig.me/ip'>Ver mi IP</a>\n\n"
+        f"<i>Copia el número que aparezca y úsalo con el comando:</i>\n"
+        f"<code>.risk TU_IP</code>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>"
+    )
+    await update.message.reply_text(texto, parse_mode='HTML', disable_web_page_preview=True)
+
+async def risk_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Consulta el riesgo de una IP usando Scamalytics."""
+    user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
+    
+    if not context.args: 
+        return await update.message.reply_text("❌ Uso: `.risk <IP>` (Ej: `.risk 8.8.8.8`)")
+    
+    ip = context.args[0]
+    
+    # Verificar que tengamos las credenciales configuradas
+    if not SCAM_USER or not SCAM_KEY:
+        return await update.message.reply_text("❌ El bot no tiene configuradas las credenciales de Scamalytics. Contacta al administrador.")
+
+    msg = await update.message.reply_text("⏳ Consultando riesgo de IP...")
+    
+    # Construir URL según documentación oficial
+    url = f"https://{SCAM_HOST}/v3/{SCAM_USER}/?key={SCAM_KEY}&ip={ip}"
+    
+    try:
+        response = requests.get(url, timeout=10)
+        data = response.json()
+        
+        # Verificar si la consulta fue exitosa
+        if data.get("scamalytics", {}).get("status") == "ok":
+            scam = data["scamalytics"]
+            score = scam.get("scamalytics_score", 0)
+            risk = scam.get("scamalytics_risk", "N/A")
+            proxy = scam.get("scamalytics_proxy", {})
+            
+            is_vpn = "✅ Sí" if proxy.get("is_vpn") else "❌ No"
+            is_dc = "✅ Sí" if proxy.get("is_datacenter") else "❌ No"
+            is_tor = "✅ Sí" if proxy.get("is_tor") else "❌ No" # Algunos planes lo traen en x4bnet, pero lo dejamos por si acaso
+            
+            texto = (
+                f"🕵️ <b>{NOMBRE_BOT} | IP Risk</b>\n"
+                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"➤ <b>IP:</b> <code>{scam.get('ip', ip)}</code>\n"
+                f"➤ <b>Score:</b> {score}/100\n"
+                f"➤ <b>Riesgo:</b> {risk.upper()}\n"
+                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"➤ <b>VPN:</b> {is_vpn}\n"
+                f"➤ <b>Datacenter:</b> {is_dc}\n"
+                f"➤ <b>Proxy:</b> {'✅ Sí' if proxy.get('is_resproxy') else '❌ No'}\n"
+                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"➤ <b>ISP:</b> {scam.get('scamalytics_isp', 'N/A') if scam.get('scamalytics_isp') != 'PREMIUM FIELD - upgrade to view' else 'Solo Premium'}\n"
+                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
+            )
+            await msg.edit_text(texto, parse_mode='HTML', disable_web_page_preview=True)
+        else:
+            error_msg = data.get("scamalytics", {}).get("status", "Error desconocido")
+            await msg.edit_text(f"❌ Error de la API: {error_msg}")
+            
+    except Exception as e:
+        await msg.edit_text(f"❌ Error al consultar: {e}")
+
 # ============ GENERADOR DE DIRECCIONES ============
 async def dir_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -474,7 +553,7 @@ async def unban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("❌ Error al desbanear usuario.")
     except: await update.message.reply_text("❌ ID inválido.")
 
-# ============ NUEVOS COMANDOS OSINT ============
+# ============ NUEVOS COMANDOS OSINT (IP, FAKE, INFO) ============
 async def ip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
@@ -505,7 +584,6 @@ async def fake_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         from faker import Faker
         fake = Faker(locale)
         
-        # Generar tarjeta válida por Luhn
         tarjeta_base = "4" + "".join(str(random.randint(0, 9)) for _ in range(14))
         total = sum((int(d) * 2 - 9 if int(d)*2 > 9 else int(d)*2) if i%2==0 else int(d) for i,d in enumerate(tarjeta_base[::-1]))
         digito_control = (10 - (total % 10)) % 10
@@ -587,10 +665,8 @@ async def ejecutar_descarga(update: Update, context: ContextTypes.DEFAULT_TYPE, 
     carpeta_salida = None
 
     try:
-        # Lógica unificada para yt-dlp (TikTok, IG, YT, etc)
         archivo_salida = f"video_{user.id}_{timestamp}.mp4"
         
-        # Intentar obtener metadatos
         try:
             meta_json = subprocess.run(["yt-dlp", "--dump-json", "--no-download", url], capture_output=True, text=True, timeout=30)
             if meta_json.returncode == 0:
@@ -598,12 +674,10 @@ async def ejecutar_descarga(update: Update, context: ContextTypes.DEFAULT_TYPE, 
                 titulo = data.get('title', 'Video')
         except: pass
 
-        # Descargar video
         comando = ["yt-dlp", "--format", "b", "--no-warnings", "-o", archivo_salida, url]
         subprocess.run(comando, check=True, capture_output=True, timeout=120)
 
         if os.path.exists(archivo_salida):
-            # Guardar ruta del archivo temporalmente en la memoria para el botón de audio
             archivos_audio[f"{user.id}_{timestamp}"] = archivo_salida
             
             caption = f"🎬 <b>{titulo}</b>\n\n〰️ Req By: {user.first_name}"
@@ -612,7 +686,6 @@ async def ejecutar_descarga(update: Update, context: ContextTypes.DEFAULT_TYPE, 
             await update.message.reply_video(video=open(archivo_salida, 'rb'), caption=caption, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
             await msg.delete()
             
-            # Opcional: Borrar el archivo después de 5 minutos para no llenar el servidor
             await asyncio.sleep(300) 
             if os.path.exists(archivo_salida):
                 os.remove(archivo_salida)
@@ -889,7 +962,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
     elif query.data == 'menu_tools':
-        tools_text = f"⚙️ <b>{NOMBRE_BOT} | Tools</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n1️⃣ `/gen` - Generar Tarjetas\n2️⃣ `/bin` - Consultar BIN\n3️⃣ `/me` - Ver tu Perfil\n4️⃣ `/check_gratis` - Validación Luhn\n5️⃣ `/mass1` - Verificador Masivo\n6️⃣ `/mislives` - Descargar LIVES\n7️⃣ `/daily` - Reclamar créditos\n8️⃣ `/buyvip` - Comprar VIP\n9️⃣ `/stealth` - Modo Incógnito\n🔟 `/dir` - Generar Dirección\n1️⃣1️⃣ `/down` - Descargar Video/Fotos\n1️⃣2️⃣ `.ip` - Info de IP\n1️⃣3️⃣ `.fake` - Identidad Falsa\n1️⃣4️⃣ `.info` - Info de Teléfono\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Usa con <code>/</code> o <code>.</code></i>"
+        tools_text = f"⚙️ <b>{NOMBRE_BOT} | Tools</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n1️⃣ `/gen` - Generar Tarjetas\n2️⃣ `/bin` - Consultar BIN\n3️⃣ `/me` - Ver tu Perfil\n4️⃣ `/check_gratis` - Validación Luhn\n5️⃣ `/mass1` - Verificador Masivo\n6️⃣ `/mislives` - Descargar LIVES\n7️⃣ `/daily` - Reclamar créditos\n8️⃣ `/buyvip` - Comprar VIP\n9️⃣ `/stealth` - Modo Incógnito\n🔟 `/dir` - Generar Dirección\n1️⃣1️⃣ `/down` - Descargar Video/Fotos\n1️⃣2️⃣ `.ip` - Info de IP\n1️⃣3️⃣ `.fake` - Identidad Falsa\n1️⃣4️⃣ `.info` - Info de Teléfono\n1️⃣5️⃣ `.myip` - Ver tu IP\n1️⃣6️⃣ `.risk` - Riesgo de IP\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Usa con <code>/</code> o <code>.</code></i>"
         try: await query.message.edit_caption(caption=tools_text, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🚫 Back", callback_data='btn_back_main', api_kwargs={"style": "danger"})]]), parse_mode='HTML')
         except: pass
 
@@ -932,6 +1005,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'ip': await ip_cmd(update, context)
         elif cmd == 'fake': await fake_cmd(update, context)
         elif cmd == 'info': await info_cmd(update, context)
+        elif cmd == 'myip': await myip_cmd(update, context)
+        elif cmd == 'risk': await risk_cmd(update, context)
 
 # ============ ARRANQUE ============
 async def post_init(application: Application) -> None:
@@ -971,12 +1046,14 @@ def main():
     app.add_handler(CommandHandler("ip", ip_cmd))
     app.add_handler(CommandHandler("fake", fake_cmd))
     app.add_handler(CommandHandler("info", info_cmd))
+    app.add_handler(CommandHandler("myip", myip_cmd))
+    app.add_handler(CommandHandler("risk", risk_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 26.8 - OSINT + Universal Downloader).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 26.9 - IP Risk + Universal Downloader).")
     try:
         app.run_polling()
     except Exception as e:
