@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 31.2 - Correo Temporal (Búsqueda en Texto Crudo) + OSINT + Downloader
+Versión 28.0 - SMS Interactivo (Menú + Filtro de Plataforma + Escucha Automática)
 """
 
 import re
@@ -20,17 +20,14 @@ from phonenumbers import geocoder, carrier
 from datetime import datetime, timedelta
 from flask import Flask
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
-from telegram.ext import (
-    Application, CommandHandler, MessageHandler, filters,
-    ContextTypes, CallbackQueryHandler, ConversationHandler
-)
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes, CallbackQueryHandler
 from telegram.request import HTTPXRequest
 
-# --- LIBRERÍA PARA CORREO TEMPORAL (temp-mail.org vía tempmail3) ---
+# --- LIBRERÍA PARA SMS TEMPORALES ---
 try:
-    from tempmail import TempMailClient
+    from tempnumber import TempNumberClient
 except ImportError:
-    print("⚠️ Librería 'tempmail3' no instalada. El comando .mail no funcionará.")
+    print("⚠️ Librería 'tempnumber' no instalada. Los comandos .sms y .code no funcionarán.")
 
 # ============ CONFIGURACIÓN ============
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
@@ -38,8 +35,8 @@ if not TOKEN:
     raise ValueError("❌ Falta la variable de entorno TELEGRAM_TOKEN en Render")
 
 START_IMAGE = "https://i.imgur.com/RHvnM05.jpg"
-OWNER_ID = 6073662581
-ADMIN_IDS = [6073662581]
+OWNER_ID = 6073662581 
+ADMIN_IDS = [6073662581] 
 
 SCAM_USER = os.environ.get("SCAMALYTICS_USER")
 SCAM_KEY = os.environ.get("SCAMALYTICS_KEY")
@@ -228,21 +225,21 @@ def consultar_bin(bin_number):
             conn.commit()
             return info
         return None
-    except Exception as e:
+    except Exception as e: 
         return None
     finally:
         if 'conn' in locals(): conn.close()
 
 # ============ ANTI-SPAM ============
-def check_rate_limit(usuario_id, limite=10):
-    if usuario_id == OWNER_ID: return True
+def check_rate_limit(usuario_id, limite=10): 
+    if usuario_id == OWNER_ID: return True 
     ahora = time.time()
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
         c.execute("DELETE FROM rate_limit WHERE timestamp < ?", (ahora - 60,))
         c.execute("SELECT COUNT(*) FROM rate_limit WHERE usuario_id = ?", (usuario_id,))
         intentos = c.fetchone()[0]
-        if intentos >= limite: return False
+        if intentos >= limite: return False 
         c.execute("INSERT INTO rate_limit (usuario_id, timestamp) VALUES (?, ?)", (usuario_id, ahora))
         conn.commit()
         return True
@@ -293,111 +290,192 @@ def get_rango(user_id, nombre):
     if es_vip(user_id): return f"⭐ {nombre} » PREMIUM"
     return f"👤 {nombre} » FREE"
 
-# ============ CORREO TEMPORAL (temp-mail.org vía tempmail3) ============
-async def mail_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Comando .mail: genera correo temporal con temp-mail.org (sin API Key)."""
+# ============ NUEVO SISTEMA DE SMS INTERACTIVO ============
+
+# Diccionario de plataformas populares (Nombre visible -> Nombre interno para tempnumber)
+PLATAFORMAS = {
+    "Amazon": "Amazon",
+    "WhatsApp": "WhatsApp",
+    "Telegram": "Telegram",
+    "Google": "Google",
+    "Instagram": "Instagram",
+    "Facebook": "Facebook",
+    "Twitter/X": "Twitter",
+    "TikTok": "TikTok",
+    "Discord": "Discord",
+    "Netflix": "Netflix"
+}
+
+async def sms_menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Muestra el menú de plataformas."""
     user = update.effective_user
-    if esta_baneado(user.id):
-        return await update.message.reply_text("🚫 Estás baneado.")
-
-    msg = await update.message.reply_text("⏳ Generando correo temporal (temp-mail.org)...")
-
-    try:
-        client = TempMailClient()
-        box = await asyncio.to_thread(client.new_mailbox)
-        address = box["mailbox"]
-
-        texto = (
-            f"✅ <b>Correo Temporal Generado</b>\n"
-            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"📧 Correo: <code>{address}</code>\n"
-            f"⚙️ Proveedor: temp-mail.org\n"
-            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"⏳ <b>Esperando correo...</b> (máx. 5 min)\n"
-            f"⚠️ <i>Si no llega, la plataforma destino puede estar bloqueando este dominio temporal.</i>"
-        )
-        
-        kb = [[InlineKeyboardButton("🔎 Esperando Código...", callback_data="noop")]]
-        sent_msg = await msg.edit_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
-
-        # Iniciar monitoreo en segundo plano
-        context.application.create_task(
-            monitor_mail_tempmail3(context, client, address, update.message.chat_id, sent_msg.message_id)
-        )
-
-    except Exception as e:
-        print(f"[mail_cmd] Error fatal: {e}")
-        await msg.edit_text("❌ No se pudo generar el correo. El servicio puede estar fallando, intenta más tarde.")
-
-
-async def monitor_mail_tempmail3(context: ContextTypes.DEFAULT_TYPE, client: TempMailClient, address: str, chat_id: int, message_id: int):
-    """Tarea en segundo plano: busca correos, extrae el código y edita el mensaje original."""
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     
-    for _ in range(30): # 30 intentos x 10 segs = 5 minutos
-        try:
-            # Obtenemos la lista de mensajes
-            mensajes = await asyncio.to_thread(client.get_messages, address)
-            
-            if mensajes and len(mensajes) > 0:
-                ultimo_msg = mensajes[0]
-                
-                # Convertimos TODO el mensaje a texto (string) para buscar dentro de cualquier propiedad
-                texto_crudo = str(ultimo_msg)
-                
-                # Buscamos un código de 4 a 8 dígitos en todo el texto
-                match = re.search(r'\b(\d{4,8})\b', texto_crudo)
-                
-                if match:
-                    code = match.group(1)
-                    
-                    nuevo_texto = (
-                        f"✅ <b>¡Código Recibido!</b>\n"
-                        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                        f"📧 Correo: <code>{address}</code>\n"
-                        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                        f"🔑 <b>Código:</b> <code>{code}</code>\n"
-                        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                        f"📩 <i>(Código extraído del texto del correo)</i>"
-                    )
-                    nuevo_kb = [[InlineKeyboardButton("✅ Código Listo", callback_data="noop")]]
+    keyboard = []
+    # Crear botones de 2 en 2
+    row = []
+    for nombre, interno in PLATAFORMAS.items():
+        row.append(InlineKeyboardButton(nombre, callback_data=f"sms_plat_{interno}"))
+        if len(row) == 2:
+            keyboard.append(row)
+            row = []
+    if row: keyboard.append(row)
+    
+    keyboard.append([InlineKeyboardButton("❌ Cerrar", callback_data="sms_close")])
+    
+    texto = (
+        f"📱 <b>{NOMBRE_BOT} | SMS Virtual</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"➤ Selecciona la plataforma para la que necesitas el número:\n"
+    )
+    await update.message.reply_text(texto, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
 
-                    await context.bot.edit_message_text(
-                        chat_id=chat_id,
-                        message_id=message_id,
-                        text=nuevo_texto,
-                        reply_markup=InlineKeyboardMarkup(nuevo_kb),
-                        parse_mode='HTML'
-                    )
-                    return # Detenemos el bucle porque ya encontramos el código
-
-        except Exception as e:
-            print(f"[monitor_mail_tempmail3] Error chequeando correo: {e}")
-
-        # Esperar 10 segundos antes de volver a consultar
-        await asyncio.sleep(10)
-
-    # Si pasan los 5 minutos sin éxito
+async def sms_platform_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Cuando el usuario elige una plataforma, busca países disponibles."""
+    query = update.callback_query
+    await query.answer()
+    
+    plataforma_interna = query.data.replace("sms_plat_", "")
+    context.user_data['sms_plataforma'] = plataforma_interna
+    
+    await query.edit_message_text(f"⏳ Buscando países disponibles para {plataforma_interna}...")
+    
     try:
-        await context.bot.edit_message_text(
-            chat_id=chat_id,
-            message_id=message_id,
-            text=(
-                f"⏰ <b>Tiempo agotado</b>\n"
-                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                f"📧 Correo: <code>{address}</code>\n"
-                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                f"El correo no llegó o no contenía ningún número de 4 a 8 dígitos."
-            ),
+        client = TempNumberClient()
+        # La API de tempnumber no tiene un método directo para "países por servicio" en su SDK público,
+        # así que probamos con una lista de países comunes y vemos cuáles devuelven números.
+        paises_comunes = ["United States", "United Kingdom", "Canada", "France", "Germany", "Netherlands", "Sweden"]
+        paises_disponibles = []
+        
+        for pais in paises_comunes:
+            try:
+                # Intentamos obtener números para este país
+                numeros = client.get_numbers(country_name=pais)
+                if numeros:
+                    paises_disponibles.append(pais)
+            except: pass
+            
+        if not paises_disponibles:
+            return await query.edit_message_text(f"❌ No hay países disponibles para {plataforma_interna} en este momento. Intenta con otra plataforma.")
+        
+        keyboard = []
+        row = []
+        for pais in paises_disponibles:
+            row.append(InlineKeyboardButton(pais, callback_data=f"sms_pais_{pais}"))
+            if len(row) == 2:
+                keyboard.append(row)
+                row = []
+        if row: keyboard.append(row)
+        
+        keyboard.append([InlineKeyboardButton("🔙 Volver", callback_data="sms_back")])
+        
+        await query.edit_message_text(
+            f"🌍 <b>{NOMBRE_BOT} | Países Disponibles</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ Plataforma: <b>{plataforma_interna}</b>\n"
+            f"➤ Selecciona un país:",
+            reply_markup=InlineKeyboardMarkup(keyboard),
             parse_mode='HTML'
         )
-    except Exception:
-        pass
+        
+    except Exception as e:
+        await query.edit_message_text(f"❌ Error al buscar países: {e}")
 
-# ============ NUEVOS COMANDOS OSINT (IP Y RIESGO) ============
+async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Cuando el usuario elige un país, obtiene el número e inicia la escucha."""
+    query = update.callback_query
+    await query.answer()
+    
+    pais = query.data.replace("sms_pais_", "")
+    plataforma_interna = context.user_data.get('sms_plataforma', 'Desconocida')
+    
+    await query.edit_message_text(f"⏳ Obteniendo número de {pais} para {plataforma_interna}...")
+    
+    try:
+        client = TempNumberClient()
+        numeros = client.get_numbers(country_name=pais)
+        
+        if not numeros:
+            return await query.edit_message_text("❌ No se pudo obtener un número. Intenta de nuevo.")
+        
+        numero = numeros[0]["ToNumber"]
+        
+        texto = (
+            f"📱 <b>{NOMBRE_BOT} | Número Asignado</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Plataforma:</b> {plataforma_interna}\n"
+            f"➤ <b>País:</b> {pais}\n"
+            f"➤ <b>Número:</b> <code>{numero}</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ Usa este número en <b>{plataforma_interna}</b>.\n"
+            f"➤ <b>El bot está escuchando...</b> Te enviaré el código aquí cuando llegue.\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"⚠️ <i>Solo se mostrarán SMS de {plataforma_interna}.</i>"
+        )
+        await query.edit_message_text(texto, parse_mode='HTML')
+        
+        # Iniciar la tarea de escucha en segundo plano
+        asyncio.create_task(escuchar_sms(update, context, numero, plataforma_interna, pais))
+        
+    except Exception as e:
+        await query.edit_message_text(f"❌ Error al obtener número: {e}")
+
+async def escuchar_sms(update: Update, context: ContextTypes.DEFAULT_TYPE, numero: str, plataforma: str, pais: str):
+    """Escucha en segundo plano y filtra SMS por remitente."""
+    chat_id = update.effective_chat.id
+    client = TempNumberClient()
+    
+    # Configurar tiempo máximo de escucha (ej: 5 minutos)
+    tiempo_maximo = 300 
+    inicio = time.time()
+    
+    # Convertir nombre de plataforma a minúsculas para comparar
+    plataforma_lower = plataforma.lower()
+    
+    while time.time() - inicio < tiempo_maximo:
+        try:
+            mensajes = client.get_messages(numero)
+            
+            for m in mensajes:
+                remitente = m.get('FromNumber', '').lower()
+                cuerpo = m.get('Messagebody', '')
+                
+                # Verificar si el remitente contiene el nombre de la plataforma
+                # o si el mensaje contiene el nombre de la plataforma (algunas APIs no dan el nombre del remitente)
+                if plataforma_lower in remitente or plataforma_lower in cuerpo.lower():
+                    # ¡Coincide! Enviar el código
+                    texto_alerta = (
+                        f"🔔 <b>¡SMS Recibido!</b>\n"
+                        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                        f"➤ <b>Plataforma:</b> {plataforma}\n"
+                        f"➤ <b>De:</b> {m.get('FromNumber', 'Desconocido')}\n"
+                        f"➤ <b>Mensaje:</b> <code>{cuerpo}</code>\n"
+                        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>"
+                    )
+                    try:
+                        await context.bot.send_message(chat_id=chat_id, text=texto_alerta, parse_mode='HTML')
+                    except: pass
+                    return # Detener la escucha tras encontrar el código
+                    
+        except Exception as e:
+            print(f"Error en escucha SMS: {e}")
+            
+        await asyncio.sleep(10) # Revisar cada 10 segundos
+    
+    # Si se acaba el tiempo sin encontrar nada
+    try:
+        await context.bot.send_message(
+            chat_id=chat_id,
+            text=f"⏳ <b>Tiempo de escucha agotado</b>\nNo se recibió ningún SMS de {plataforma} para el número {numero} en los últimos 5 minutos.",
+            parse_mode='HTML'
+        )
+    except: pass
+
+# ============ COMANDOS OSINT (IP Y RIESGO) ============
 async def myip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
-
+    
     texto = (
         f"🌐 <b>{NOMBRE_BOT} | Tu IP</b>\n"
         f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
@@ -412,31 +490,31 @@ async def myip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def risk_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
-
-    if not context.args:
+    
+    if not context.args: 
         return await update.message.reply_text("❌ Uso: `.risk <IP>` (Ej: `.risk 8.8.8.8`)")
-
+    
     ip = context.args[0]
-
+    
     if not SCAM_USER or not SCAM_KEY:
         return await update.message.reply_text("❌ El bot no tiene configuradas las credenciales de Scamalytics. Contacta al administrador.")
 
     msg = await update.message.reply_text("⏳ Consultando riesgo de IP...")
     url = f"https://{SCAM_HOST}/v3/{SCAM_USER}/?key={SCAM_KEY}&ip={ip}"
-
+    
     try:
         response = requests.get(url, timeout=10)
         data = response.json()
-
+        
         if data.get("scamalytics", {}).get("status") == "ok":
             scam = data["scamalytics"]
             score = scam.get("scamalytics_score", 0)
             risk = scam.get("scamalytics_risk", "N/A")
             proxy = scam.get("scamalytics_proxy", {})
-
+            
             is_vpn = "✅ Sí" if proxy.get("is_vpn") else "❌ No"
             is_dc = "✅ Sí" if proxy.get("is_datacenter") else "❌ No"
-
+            
             texto = (
                 f"🕵️ <b>{NOMBRE_BOT} | IP Risk</b>\n"
                 f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
@@ -453,7 +531,7 @@ async def risk_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await msg.edit_text(texto, parse_mode='HTML', disable_web_page_preview=True)
         else:
             await msg.edit_text(f"❌ Error de la API: {data.get('scamalytics', {}).get('status', 'Desconocido')}")
-
+            
     except Exception as e:
         await msg.edit_text(f"❌ Error al consultar: {e}")
 
@@ -462,11 +540,11 @@ async def dir_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
-
+    
     if not context.args:
         menu = f"⚡ <b>{NOMBRE_BOT} | Address Generator</b>\n➖➖➖➖➖➖➖➖➖➖\n➡️ Use: <code>/dir [country_code]</code>\n➖➖➖➖➖➖➖➖➖➖\nAvailable Countries:\n🇪🇸 ES │ 🇹🇷 TR │ 🇺🇸 US │ 🇳🇱 NL\n🇲🇽 MX │ 🇧🇪 BE │ 🇨🇴 CO │ 🇸🇪 SE\n🇦🇷 AR │ 🇳🇴 NO │ 🇧🇷 BR │ 🇫🇮 FI\n🇫🇷 FR │ 🇩🇰 DK │ 🇩🇪 DE │ 🇵🇱 PL\n🇮🇹 IT │ 🇬🇷 GR │ 🇬🇧 UK │ 🇵🇹 PT\n🇨🇦 CA │ 🇨🇭 CH │ 🇨🇱 CL │ 🇦🇹 AT\n🇵🇪 PE │ 🇭🇺 HU │ 🇻🇪 VE │ 🇨🇿 CZ\n🇪🇨 EC │ 🇷🇴 RO │ 🇸🇻 SV │ 🇬🇹 GT\n🇨🇷 CR │ 🇵🇦 PA │ 🇩🇴 DO │ 🇧🇴 BO\n🇵🇾 PY │ 🇺🇾 UY"
         return await update.message.reply_text(menu, parse_mode='HTML')
-
+    
     codigo = context.args[0].lower()
     ultima_dir[user.id] = codigo
     msg = await update.message.reply_text("⏳ Generando dirección...")
@@ -474,10 +552,10 @@ async def dir_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def ejecutar_generacion_dir(update: Update, context: ContextTypes.DEFAULT_TYPE, user, codigo, msg):
     locales = {'es': 'es_ES', 'tr': 'tr_TR', 'us': 'en_US', 'nl': 'nl_NL', 'mx': 'es_MX', 'be': 'nl_BE', 'co': 'es_CO', 'se': 'sv_SE', 'ar': 'es_AR', 'no': 'no_NO', 'br': 'pt_BR', 'fi': 'fi_FI', 'fr': 'fr_FR', 'dk': 'dk_DK', 'de': 'de_DE', 'pl': 'pl_PL', 'it': 'it_IT', 'gr': 'el_GR', 'uk': 'en_GB', 'pt': 'pt_PT', 'ca': 'en_CA', 'ch': 'de_CH', 'cl': 'es_CL', 'at': 'de_AT', 'pe': 'es_PE', 'hu': 'hu_HU', 've': 'es_VE', 'cz': 'cs_CZ', 'ec': 'es_EC', 'ro': 'ro_RO', 'sv': 'es_SV', 'gt': 'es_GT', 'cr': 'es_CR', 'pa': 'es_PA', 'do': 'es_DO', 'bo': 'es_BO', 'py': 'es_PY', 'uy': 'es_UY'}
-
+    
     if codigo not in locales:
         return await msg.edit_text("❌ Código no soportado. Usa /dir para ver la lista.")
-
+    
     try:
         from faker import Faker
         try:
@@ -490,7 +568,7 @@ async def ejecutar_generacion_dir(update: Update, context: ContextTypes.DEFAULT_
         try: estado = fake.state()
         except: estado = fake.city()
         telefono = fake.phone_number(); cp = fake.postcode()
-
+        
         texto = (
             f"<a href='tg://user?id={user.id}'>{user.first_name}</a>\n"
             f"<code>.dir {codigo}</code>\n"
@@ -504,10 +582,10 @@ async def ejecutar_generacion_dir(update: Update, context: ContextTypes.DEFAULT_
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.3 ⛈"
         )
         kb = [[InlineKeyboardButton("🔄 Re-Gen Address", callback_data='btn_regen_dir', api_kwargs={"style": "primary"}), InlineKeyboardButton("!! Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"})]]
-
+        
         if msg: await msg.edit_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
         else: await update.callback_query.message.edit_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
-
+            
     except Exception as e:
         error_msg = f"❌ Error al generar dirección: {e}"
         if msg: await msg.edit_text(error_msg)
@@ -519,10 +597,10 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
     if not context.args: return await update.message.reply_text("❌ Uso: `.gen BIN|MES|AÑO|CVV`")
-
+    
     arg_completo = " ".join(context.args).replace('/', '|')
     partes = arg_completo.split('|')
-
+    
     cantidad = 10
     if len(partes) >= 5 and partes[-1].isdigit():
         cantidad = int(partes[-1])
@@ -530,27 +608,27 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         partes = partes[:-1]
     arg = "|".join(partes)
     ultimo_gen[user.id] = {"arg": arg, "cantidad": cantidad}
-
+    
     bin_num = limpiar_numero(partes[0])[:6]
-    info_bin = consultar_bin(bin_num)
-
+    info_bin = consultar_bin(bin_num) 
+    
     tarjetas = generar_tarjetas(cantidad, partes[0], partes[1] if len(partes)>1 else None, partes[2] if len(partes)>2 else None, partes[3] if len(partes)>3 else None)
-
+    
     brand = info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'
     banco = info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'
     pais = info_bin.get('country', 'N/A').upper() if info_bin else 'N/A'
     bandera = info_bin.get('emoji', '🏳️') if info_bin else '🏳️'
-
+    
     rango = "👤 Anónimo » VIP" if context.user_data.get('stealth') else get_rango(user.id, user.first_name)
     nombre_mostrar = "Anónimo" if context.user_data.get('stealth') else user.first_name
 
     texto = f"<a href='tg://user?id={user.id}'>{nombre_mostrar}</a>\n<code>.gen {arg}</code>\n⚡ <b>{NOMBRE_BOT} | CC Generator</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-
-    for t in tarjetas:
+    
+    for t in tarjetas: 
         texto += f"<code>{t}</code>\n"
-
+        
     texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {bin_num}\n➤ <b>Info:</b> {brand}\n➤ <b>Issuer:</b> {banco}\n➤ <b>Country:</b> {pais} {bandera}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {rango}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.3 ⛈"
-
+    
     kb = [[InlineKeyboardButton("⚙️ Re-Gen", callback_data='btn_regen', api_kwargs={"style": "primary"}), InlineKeyboardButton("!! Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"})]]
     await update.message.reply_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
 
@@ -651,12 +729,12 @@ async def unban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("❌ Error al desbanear usuario.")
     except: await update.message.reply_text("❌ ID inválido.")
 
-# ============ NUEVOS COMANDOS OSINT (IP, FAKE, INFO) ============
+# ============ COMANDOS OSINT (IP, FAKE, INFO) ============
 async def ip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not context.args: return await update.message.reply_text("❌ Uso: `.ip <dirección_ip>`")
-
+    
     ip = context.args[0]
     msg = await update.message.reply_text("⏳ Consultando IP...")
     try:
@@ -673,20 +751,20 @@ async def fake_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not context.args: return await update.message.reply_text("❌ Uso: `.fake <país>` (Ej: es, us, mx)")
-
+    
     codigo = context.args[0].lower()
     locales = {'es': 'es_ES', 'us': 'en_US', 'mx': 'es_MX', 'co': 'es_CO', 'ar': 'es_AR', 'br': 'pt_BR', 'fr': 'fr_FR', 'de': 'de_DE', 'it': 'it_IT', 'uk': 'en_GB'}
     locale = locales.get(codigo, 'es_ES')
-
+    
     try:
         from faker import Faker
         fake = Faker(locale)
-
+        
         tarjeta_base = "4" + "".join(str(random.randint(0, 9)) for _ in range(14))
         total = sum((int(d) * 2 - 9 if int(d)*2 > 9 else int(d)*2) if i%2==0 else int(d) for i,d in enumerate(tarjeta_base[::-1]))
         digito_control = (10 - (total % 10)) % 10
         tarjeta_completa = f"{tarjeta_base}{digito_control}"
-
+        
         texto = f"🕵️ <b>{NOMBRE_BOT} | Fake Identity</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         texto += f"➤ <b>Nombre:</b> {fake.name()}\n"
         texto += f"➤ <b>Dirección:</b> {fake.address().replace(chr(10), ', ')}\n"
@@ -696,7 +774,7 @@ async def fake_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         texto += f"➤ <b>Tarjeta (Luhn):</b> <code>{tarjeta_completa}</code>\n"
         texto += f"➤ <b>CVV:</b> {random.randint(100, 999)} | <b>Exp:</b> {random.randint(1,12):02d}/{random.randint(25,30)}\n"
         texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
-
+        
         await update.message.reply_text(texto, parse_mode='HTML')
     except Exception as e:
         await update.message.reply_text(f"❌ Error: {e}")
@@ -705,7 +783,7 @@ async def info_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not context.args: return await update.message.reply_text("❌ Uso: `.info +1234567890` (Incluye código de país)")
-
+    
     numero = context.args[0]
     try:
         parsed = phonenumbers.parse(numero, None)
@@ -713,7 +791,7 @@ async def info_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             region = geocoder.description_for_number(parsed, "es")
             operador = carrier.name_for_number(parsed, "es")
             tipo = "Móvil" if phonenumbers.number_type(parsed) == phonenumbers.PhoneNumberType.MOBILE else "Fijo/Desconocido"
-
+            
             texto = f"📱 <b>{NOMBRE_BOT} | Phone Info</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             texto += f"➤ <b>Número:</b> <code>{numero}</code>\n"
             texto += f"➤ <b>País:</b> {region}\n"
@@ -742,29 +820,29 @@ async def down_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not context.args: return await update.message.reply_text("❌ Uso: `.down <enlace>`")
-
+    
     if not shutil.which("yt-dlp") or not shutil.which("ffmpeg"):
         return await update.message.reply_text("❌ Error interno: Faltan herramientas en el servidor.")
 
     url = context.args[0]
-
+    
     if cola_descargas.qsize() >= 3:
         return await update.message.reply_text("⏳ El servidor está ocupado. Intenta de nuevo en unos minutos.")
-
+        
     await update.message.reply_text("📥 Tu enlace ha sido añadido a la cola de descargas. Te avisaremos cuando esté listo.")
     await cola_descargas.put((update, context, url, user))
 
 async def ejecutar_descarga(update: Update, context: ContextTypes.DEFAULT_TYPE, url: str, user):
     msg = await update.message.reply_text("⏳ Procesando tu descarga...")
     timestamp = int(time.time())
-
+    
     titulo = "Contenido"
     archivo_salida = None
     carpeta_salida = None
 
     try:
         archivo_salida = f"video_{user.id}_{timestamp}.mp4"
-
+        
         try:
             meta_json = subprocess.run(["yt-dlp", "--dump-json", "--no-download", url], capture_output=True, text=True, timeout=30)
             if meta_json.returncode == 0:
@@ -777,22 +855,22 @@ async def ejecutar_descarga(update: Update, context: ContextTypes.DEFAULT_TYPE, 
 
         if os.path.exists(archivo_salida):
             archivos_audio[f"{user.id}_{timestamp}"] = archivo_salida
-
+            
             caption = f"🎬 <b>{titulo}</b>\n\n〰️ Req By: {user.first_name}"
             kb = [[InlineKeyboardButton("🎵 Extraer Audio", callback_data=f"audio_{user.id}_{timestamp}")]]
-
+            
             await update.message.reply_video(video=open(archivo_salida, 'rb'), caption=caption, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
             await msg.delete()
-
-            await asyncio.sleep(300)
+            
+            await asyncio.sleep(300) 
             if os.path.exists(archivo_salida):
                 os.remove(archivo_salida)
                 archivos_audio.pop(f"{user.id}_{timestamp}", None)
-        else:
+        else: 
             await msg.edit_text("❌ No se pudo descargar el contenido.")
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired: 
         await msg.edit_text("❌ El archivo es muy grande o la conexión es lenta.")
-    except Exception as e:
+    except Exception as e: 
         await msg.edit_text(f"❌ Error inesperado: {e}")
         if archivo_salida and os.path.exists(archivo_salida): os.remove(archivo_salida)
     finally:
@@ -870,7 +948,7 @@ async def owner_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except: pass
     finally:
         if 'conn' in locals(): conn.close()
-
+    
     caption = f"👑 <b>{NOMBRE_BOT} | Fundador Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n👥 Usuarios: <b>{total}</b>\n⭐ VIPs: <b>{vips}</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>"
     keyboard = [
         [InlineKeyboardButton("👥 Gestionar Usuarios", callback_data='admin_users_0', api_kwargs={"style": "primary"})],
@@ -892,17 +970,17 @@ async def admin_list_users(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except: pass
     finally:
         if 'conn' in locals(): conn.close()
-
+    
     caption = f"👥 <b>Usuarios</b> (Pág {page+1})\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"; keyboard = []
     for u_id, nombre, vip in usuarios:
         caption += f"🆔 <code>{u_id}</code> | {nombre} | {'⭐' if vip else '👤'}\n"
         keyboard.append([InlineKeyboardButton(f"{'❌ Quitar' if vip else '⭐ Dar'} VIP", callback_data=f"admin_{'unvip' if vip else 'setvip'}_{u_id}", api_kwargs={"style": "danger" if vip else "success"})])
-
+    
     nav_buttons = []
     if page > 0: nav_buttons.append(InlineKeyboardButton("⬅️ Anterior", callback_data=f'admin_users_{page-1}', api_kwargs={"style": "primary"}))
     if offset + limit < total: nav_buttons.append(InlineKeyboardButton("Siguiente ➡️", callback_data=f'admin_users_{page+1}', api_kwargs={"style": "primary"}))
     if nav_buttons: keyboard.append(nav_buttons)
-
+    
     keyboard.append([InlineKeyboardButton("🔙 Volver al Panel", callback_data='owner_panel', api_kwargs={"style": "danger"})])
     try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     except: pass
@@ -914,12 +992,12 @@ async def admin_toggle_vip(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await admin_list_users(update, context)
 
 async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if not es_admin(update.effective_user.id) or not context.args:
+    if not es_admin(update.effective_user.id) or not context.args: 
         return await update.message.reply_text("❌ Uso: `/broadcast <mensaje>`")
-
+    
     msg = ' '.join(context.args)
     msg_espera = await update.message.reply_text("⏳ Enviando mensajes...")
-
+    
     us = []
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
@@ -927,30 +1005,35 @@ async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except: pass
     finally:
         if 'conn' in locals(): conn.close()
-
+    
     exitos = 0; fallos = 0
     for (uid,) in us:
-        try:
+        try: 
             await context.bot.send_message(uid, f"📢 <b>ADMIN:</b>\n\n{msg}", parse_mode='HTML')
             exitos += 1
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.1) 
         except: fallos += 1
-
+            
     await msg_espera.edit_text(f"✅ **Broadcast finalizado.**\n\n📬 Enviados: {exitos}\n❌ Fallidos: {fallos}")
 
 # ============ MANEJADOR DE BOTONES ============
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
+    query = update.callback_query; await query.answer()
+    user = query.from_user 
     
-    # Ignorar el botón "noop" del correo
-    if query.data == "noop":
-        await query.answer("⏳ Esperando correo...")
-        return
-        
-    await query.answer()
-    user = query.from_user
-
-    if query.data == 'btn_regen_dir':
+    # --- MANEJO DE SMS ---
+    if query.data.startswith('sms_plat_'):
+        await sms_platform_selected(update, context)
+    elif query.data.startswith('sms_pais_'):
+        await sms_country_selected(update, context)
+    elif query.data == 'sms_back':
+        await sms_menu_cmd(update, context) # Volver al menú de plataformas
+    elif query.data == 'sms_close':
+        try: await query.message.delete()
+        except: pass
+    
+    # --- MANEJO DE GEN ---
+    elif query.data == 'btn_regen_dir':
         codigo = ultima_dir.get(user.id)
         if not codigo: return await query.message.reply_text("❌ Usa .dir primero.")
         await ejecutar_generacion_dir(update, context, user, codigo, None)
@@ -964,9 +1047,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for t in tarjetas: texto += f"<code>{t}</code>\n"
         texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {limpiar_numero(partes[0])[:6]}\n➤ <b>Info:</b> {info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Issuer:</b> {info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Country:</b> {info_bin.get('country', 'N/A').upper() if info_bin else 'N/A'}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.3 ⛈"
         try: await query.message.edit_text(texto, reply_markup=query.message.reply_markup, parse_mode='HTML')
-        except:
+        except: 
             await query.message.reply_text(texto, parse_mode='HTML')
-
+            
     elif query.data.startswith('audio_'):
         key = query.data.replace('audio_', '')
         if key in archivos_audio and os.path.exists(archivos_audio[key]):
@@ -994,18 +1077,18 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except: pass
     elif query.data.startswith('admin_users_'): await admin_list_users(update, context)
     elif query.data.startswith('admin_setvip_') or query.data.startswith('admin_unvip_'): await admin_toggle_vip(update, context)
-
+    
     # ============ MENÚ GATEWAYS ============
     elif query.data == 'menu_gateways':
         caption = f"🦾 <b>{NOMBRE_BOT} | Gateways</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 Active: 4 🟩\n🔘 Inactive: 0 ❌\n🔘 Maintenance: 0 ⚠️\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n☁️ Bot Version: 1.3 ⛈"
         keyboard = [
-            [InlineKeyboardButton("🔘 Auth", callback_data='gw_auth', api_kwargs={"style": "primary"}), InlineKeyboardButton("🔘 Charge", callback_data='gw_charge', api_kwargs={"style": "primary"})],
-            [InlineKeyboardButton("🆓 Free Gate", callback_data='gw_free', api_kwargs={"style": "success"})],
+            [InlineKeyboardButton("🔘 Auth", callback_data='gw_auth', api_kwargs={"style": "primary"}), InlineKeyboardButton("🔘 Charge", callback_data='gw_charge', api_kwargs={"style": "primary"})], 
+            [InlineKeyboardButton("🆓 Free Gate", callback_data='gw_free', api_kwargs={"style": "success"})], 
             [InlineKeyboardButton("🚫 Back", callback_data='btn_back_main', api_kwargs={"style": "danger"})]
         ]
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
-
+        
     # ============ PANEL AUTH CON COMANDOS ============
     elif query.data == 'gw_auth':
         caption = (
@@ -1030,7 +1113,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ]
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
-
+        
     # ============ PANEL CHARGE CON COMANDOS ============
     elif query.data == 'gw_charge':
         caption = (
@@ -1044,7 +1127,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         keyboard = [[InlineKeyboardButton("🚫 Back", callback_data='menu_gateways', api_kwargs={"style": "danger"})]]
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
-
+        
     # ============ PANEL FREE CON COMANDOS ============
     elif query.data == 'gw_free':
         caption = (
@@ -1067,7 +1150,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
     elif query.data == 'menu_tools':
-        tools_text = f"⚙️ <b>{NOMBRE_BOT} | Tools</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n1️⃣ `/gen` - Generar Tarjetas\n2️⃣ `/bin` - Consultar BIN\n3️⃣ `/me` - Ver tu Perfil\n4️⃣ `/check_gratis` - Validación Luhn\n5️⃣ `/mass1` - Verificador Masivo\n6️⃣ `/mislives` - Descargar LIVES\n7️⃣ `/daily` - Reclamar créditos\n8️⃣ `/buyvip` - Comprar VIP\n9️⃣ `/stealth` - Modo Incógnito\n🔟 `/dir` - Generar Dirección\n1️⃣1️⃣ `/down` - Descargar Video/Fotos\n1️⃣2️⃣ `.ip` - Info de IP\n1️⃣3️⃣ `.fake` - Identidad Falsa\n1️⃣4️⃣ `.info` - Info de Teléfono\n1️⃣5️⃣ `.myip` - Ver tu IP\n1️⃣6️⃣ `.risk` - Riesgo de IP\n1️⃣7️⃣ `.mail` - Correo Temporal\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Usa con <code>/</code> o <code>.</code></i>"
+        tools_text = f"⚙️ <b>{NOMBRE_BOT} | Tools</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n1️⃣ `/gen` - Generar Tarjetas\n2️⃣ `/bin` - Consultar BIN\n3️⃣ `/me` - Ver tu Perfil\n4️⃣ `/check_gratis` - Validación Luhn\n5️⃣ `/mass1` - Verificador Masivo\n6️⃣ `/mislives` - Descargar LIVES\n7️⃣ `/daily` - Reclamar créditos\n8️⃣ `/buyvip` - Comprar VIP\n9️⃣ `/stealth` - Modo Incógnito\n🔟 `/dir` - Generar Dirección\n1️⃣1️⃣ `/down` - Descargar Video/Fotos\n1️⃣2️⃣ `.ip` - Info de IP\n1️⃣3️⃣ `.fake` - Identidad Falsa\n1️⃣4️⃣ `.info` - Info de Teléfono\n1️⃣5️⃣ `.myip` - Ver tu IP\n1️⃣6️⃣ `.risk` - Riesgo de IP\n1️⃣7️⃣ `.sms` - Número Virtual SMS\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Usa con <code>/</code> o <code>.</code></i>"
         try: await query.message.edit_caption(caption=tools_text, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🚫 Back", callback_data='btn_back_main', api_kwargs={"style": "danger"})]]), parse_mode='HTML')
         except: pass
 
@@ -1078,7 +1161,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         partes_texto = text[1:].split(' ')
         cmd = partes_texto[0]
         context.args = partes_texto[1:]
-
+        
         if cmd == 'gen':
             if context.args:
                 arg_completo = " ".join(context.args).replace('/', '|')
@@ -1091,7 +1174,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 arg = "|".join(partes)
                 ultimo_gen[update.effective_user.id] = {"arg": arg, "cantidad": cantidad}
             await gen_cmd(update, context)
-
+            
         elif cmd == 'me': await me_cmd(update, context)
         elif cmd == 'bin': await bin_cmd(update, context)
         elif cmd == 'cmds': await cmds_cmd(update, context)
@@ -1112,26 +1195,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'info': await info_cmd(update, context)
         elif cmd == 'myip': await myip_cmd(update, context)
         elif cmd == 'risk': await risk_cmd(update, context)
-        elif cmd == 'mail': await mail_cmd(update, context)
-
-# ============ ERROR HANDLER GLOBAL ============
-async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Maneja errores globales para evitar que inunden los logs."""
-    import telegram
-    if isinstance(context.error, telegram.error.Conflict):
-        print(
-            "⚠️ Conflicto de getUpdates: probablemente hay otra instancia del bot "
-            "corriendo con el mismo token. Si persiste más de 1 minuto, reinicia el "
-            "servicio en Render o verifica que no tengas el bot corriendo en local."
-        )
-        return
-    if isinstance(context.error, telegram.error.NetworkError):
-        print(f"⚠️ Error de red (PTB reintentará automáticamente): {context.error}")
-        return
-    if isinstance(context.error, telegram.error.TimedOut):
-        print(f"⚠️ Timeout de Telegram (se reintentará): {context.error}")
-        return
-    print(f"❌ Error inesperado: {type(context.error).__name__}: {context.error}")
+        elif cmd == 'sms': await sms_menu_cmd(update, context)
 
 # ============ ARRANQUE ============
 async def post_init(application: Application) -> None:
@@ -1141,18 +1205,16 @@ async def post_init(application: Application) -> None:
 def main():
     init_db()
     global NOMBRE_BOT
-    NOMBRE_BOT = obtener_nombre()
+    NOMBRE_BOT = obtener_nombre() 
     if NOMBRE_BOT == "Wuawuri Chk":
         NOMBRE_BOT = "Sukuna Chk"
         guardar_nombre(NOMBRE_BOT)
-
+    
     threading.Thread(target=run_web_server, daemon=True).start()
-
+    
     request = HTTPXRequest(connect_timeout=20.0, read_timeout=20.0)
     app = Application.builder().token(TOKEN).request(request).post_init(post_init).build()
-    app.add_error_handler(error_handler)
-
-    # ============ Resto de comandos ============
+    
     app.add_handler(CommandHandler("start", start_cmd))
     app.add_handler(CommandHandler("cmds", cmds_cmd))
     app.add_handler(CommandHandler("me", me_cmd))
@@ -1175,13 +1237,13 @@ def main():
     app.add_handler(CommandHandler("info", info_cmd))
     app.add_handler(CommandHandler("myip", myip_cmd))
     app.add_handler(CommandHandler("risk", risk_cmd))
-    app.add_handler(CommandHandler("mail", mail_cmd))
+    app.add_handler(CommandHandler("sms", sms_menu_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
-
+    
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
-
-    print("🌸 Bot Sukuna Chk iniciado (Versión 31.2 - Búsqueda en Texto Crudo).")
+    
+    print("🌸 Bot Sukuna Chk iniciado (Versión 28.0 - SMS Interactivo).")
     try:
         app.run_polling()
     except Exception as e:
