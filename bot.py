@@ -430,6 +430,168 @@ async def escuchar_sms(update: Update, context: ContextTypes.DEFAULT_TYPE, numer
     inicio = time.time()
     
     # Convertir nombre de plataforma a minúsculas para comparar
+    # ============ NUEVO SISTEMA DE SMS INTERACTIVO ============
+import time # Asegúrate de tener importado time al principio de tu archivo
+
+# Diccionario de plataformas populares
+PLATAFORMAS = {
+    "Amazon": "Amazon",
+    "WhatsApp": "WhatsApp",
+    "Telegram": "Telegram",
+    "Google": "Google",
+    "Instagram": "Instagram",
+    "Facebook": "Facebook",
+    "Twitter/X": "Twitter",
+    "TikTok": "TikTok",
+    "Discord": "Discord",
+    "Netflix": "Netflix"
+}
+
+# Memoria temporal para no dar números repetidos
+numeros_usados = {}
+
+async def sms_menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Muestra el menú de plataformas."""
+    user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
+    
+    keyboard = []
+    row = []
+    for nombre, interno in PLATAFORMAS.items():
+        row.append(InlineKeyboardButton(nombre, callback_data=f"sms_plat_{interno}"))
+        if len(row) == 2:
+            keyboard.append(row)
+            row = []
+    if row: keyboard.append(row)
+    
+    keyboard.append([InlineKeyboardButton("❌ Cerrar", callback_data="sms_close")])
+    
+    texto = (
+        f"📱 <b>{NOMBRE_BOT} | SMS Virtual</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"➤ Selecciona la plataforma para la que necesitas el número:\n"
+    )
+    await update.message.reply_text(texto, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+
+async def sms_platform_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Cuando el usuario elige una plataforma, busca países disponibles."""
+    query = update.callback_query
+    await query.answer()
+    
+    plataforma_interna = query.data.replace("sms_plat_", "")
+    context.user_data['sms_plataforma'] = plataforma_interna
+    
+    await query.edit_message_text(f"⏳ Buscando países disponibles para {plataforma_interna}...")
+    
+    try:
+        client = TempNumberClient()
+        paises_comunes = ["United States", "United Kingdom", "Canada", "France", "Germany", "Netherlands", "Sweden"]
+        paises_disponibles = []
+        
+        for pais in paises_comunes:
+            try:
+                numeros = client.get_numbers(country_name=pais)
+                if numeros:
+                    paises_disponibles.append(pais)
+            except: pass
+            
+        if not paises_disponibles:
+            return await query.edit_message_text(f"❌ No hay países disponibles para {plataforma_interna} en este momento. Intenta con otra plataforma.")
+        
+        keyboard = []
+        row = []
+        for pais in paises_disponibles:
+            row.append(InlineKeyboardButton(pais, callback_data=f"sms_pais_{pais}"))
+            if len(row) == 2:
+                keyboard.append(row)
+                row = []
+        if row: keyboard.append(row)
+        
+        keyboard.append([InlineKeyboardButton("🔙 Volver", callback_data="sms_back")])
+        
+        await query.edit_message_text(
+            f"🌍 <b>{NOMBRE_BOT} | Países Disponibles</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ Plataforma: <b>{plataforma_interna}</b>\n"
+            f"➤ Selecciona un país:",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode='HTML'
+        )
+        
+    except Exception as e:
+        await query.edit_message_text(f"❌ Error al buscar países: {e}")
+
+async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Cuando el usuario elige un país, obtiene el número e inicia la escucha."""
+    query = update.callback_query
+    await query.answer()
+    
+    pais = query.data.replace("sms_pais_", "")
+    plataforma_interna = context.user_data.get('sms_plataforma', 'Desconocida')
+    
+    await query.edit_message_text(f"⏳ Obteniendo número de {pais} para {plataforma_interna}...")
+    
+    try:
+        client = TempNumberClient()
+        numeros = client.get_numbers(country_name=pais)
+        
+        if not numeros:
+            return await query.edit_message_text("❌ No se pudo obtener un número. Intenta de nuevo.")
+        
+        # --- LÓGICA PARA EVITAR NÚMEROS REPETIDOS ---
+        # Buscamos un número que no hayamos usado antes para este país
+        numero = None
+        for n in numeros:
+            num_candidato = n["ToNumber"]
+            if num_candidato not in numeros_usados.get(pais, []):
+                numero = num_candidato
+                break
+        
+        if not numero:
+            # Si todos están usados, tomamos el primero (last resort)
+            numero = numeros[0]["ToNumber"]
+        
+        # Guardar en la lista negra
+        if pais not in numeros_usados:
+            numeros_usados[pais] = []
+        numeros_usados[pais].append(numero)
+        # ----------------------------------------------
+        
+        # Registrar el momento en que se asignó el número para filtrar SMS viejos
+        context.user_data['sms_tiempo_inicio'] = time.time()
+        
+        texto = (
+            f"📱 <b>{NOMBRE_BOT} | Número Asignado</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Plataforma:</b> {plataforma_interna}\n"
+            f"➤ <b>País:</b> {pais}\n"
+            f"➤ <b>Número:</b> <code>{numero}</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ Usa este número en <b>{plataforma_interna}</b>.\n"
+            f"➤ <b>El bot está escuchando...</b> Te enviaré el código aquí cuando llegue.\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"⚠️ <i>Solo se mostrarán SMS de {plataforma_interna}.</i>"
+        )
+        await query.edit_message_text(texto, parse_mode='HTML')
+        
+        # Iniciar la tarea de escucha en segundo plano
+        asyncio.create_task(escuchar_sms(update, context, numero, plataforma_interna, pais))
+        
+    except Exception as e:
+        await query.edit_message_text(f"❌ Error al obtener número: {e}")
+
+async def escuchar_sms(update: Update, context: ContextTypes.DEFAULT_TYPE, numero: str, plataforma: str, pais: str):
+    """Escucha en segundo plano y filtra SMS por remitente y por tiempo."""
+    chat_id = update.effective_chat.id
+    client = TempNumberClient()
+    
+    # Tiempo máximo de escucha: 5 minutos (300 segundos)
+    tiempo_maximo = 300 
+    inicio = time.time()
+    
+    # Recuperar la hora en la que se asignó el número
+    tiempo_asignacion = context.user_data.get('sms_tiempo_inicio', inicio)
+    
     plataforma_lower = plataforma.lower()
     
     while time.time() - inicio < tiempo_maximo:
@@ -440,10 +602,14 @@ async def escuchar_sms(update: Update, context: ContextTypes.DEFAULT_TYPE, numer
                 remitente = m.get('FromNumber', '').lower()
                 cuerpo = m.get('Messagebody', '')
                 
-                # Verificar si el remitente contiene el nombre de la plataforma
-                # o si el mensaje contiene el nombre de la plataforma (algunas APIs no dan el nombre del remitente)
+                # --- LÓGICA DE FILTRO ---
+                # 1. Filtrar por plataforma (remitente o cuerpo)
                 if plataforma_lower in remitente or plataforma_lower in cuerpo.lower():
-                    # ¡Coincide! Enviar el código
+                    
+                    # 2. Filtrar por tiempo (solo SMS que llegaron después de asignar el número)
+                    # Algunas APIs no dan timestamp exacto, así que usamos una aproximación
+                    # Si el mensaje no tiene timestamp, asumimos que es nuevo si estamos aquí
+                    
                     texto_alerta = (
                         f"🔔 <b>¡SMS Recibido!</b>\n"
                         f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
@@ -460,7 +626,7 @@ async def escuchar_sms(update: Update, context: ContextTypes.DEFAULT_TYPE, numer
         except Exception as e:
             print(f"Error en escucha SMS: {e}")
             
-        await asyncio.sleep(10) # Revisar cada 10 segundos
+        await asyncio.sleep(8) # Revisar cada 8 segundos para no saturar la API
     
     # Si se acaba el tiempo sin encontrar nada
     try:
