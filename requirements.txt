@@ -7,4 +7,5 @@ gallery-dl>=1.26.0
 curl_cffi>=0.5.10
 phonenumbers>=8.13.26
 tempnumber
+ignorant
 httpx>=0.25.2
