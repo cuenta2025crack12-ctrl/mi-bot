@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 32.0 - SMS + Verificación Amazon con Ignorant + OSINT + Downloader
+Versión 33.0 - SMS + Amazon Ignorant + Identity + User Recon + OSINT + Downloader
 """
 
 import re
@@ -361,7 +361,6 @@ async def verificar_amazon_ignorant(numero_completo):
     
     numero_limpio = re.sub(r'\D', '', numero_completo)
     
-    # Heurística para separar código de país
     if numero_limpio.startswith('1') and len(numero_limpio) == 11:
         country_code = "1"
         phone = numero_limpio[1:]
@@ -624,6 +623,159 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
             )
         except: pass
 
+# ============ GENERADOR DE IDENTIDAD COMPLETA ============
+async def identity_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
+    if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
+
+    codigo = context.args[0].lower() if context.args else "es"
+    locales = {
+        'es': 'es_ES', 'us': 'en_US', 'mx': 'es_MX', 'co': 'es_CO', 'ar': 'es_AR',
+        'br': 'pt_BR', 'fr': 'fr_FR', 'de': 'de_DE', 'it': 'it_IT', 'uk': 'en_GB',
+        'ca': 'en_CA', 'au': 'en_AU'
+    }
+    locale = locales.get(codigo, 'es_ES')
+
+    msg = await update.message.reply_text("⏳ Generando identidad completa y foto de perfil...")
+
+    try:
+        from faker import Faker
+        fake = Faker(locale)
+
+        nombre = fake.name()
+        direccion = fake.address().replace(chr(10), ', ')
+        telefono = fake.phone_number()
+        email = fake.email()
+        nacimiento = fake.date_of_birth(minimum_age=18, maximum_age=45).strftime('%d/%m/%Y')
+        trabajo = fake.job()
+        empresa = fake.company()
+        
+        tarjeta_base = "4" + "".join(str(random.randint(0, 9)) for _ in range(14))
+        total = sum((int(d) * 2 - 9 if int(d)*2 > 9 else int(d)*2) if i%2==0 else int(d) for i,d in enumerate(tarjeta_base[::-1]))
+        digito_control = (10 - (total % 10)) % 10
+        tarjeta_completa = f"{tarjeta_base}{digito_control}"
+        cvv = random.randint(100, 999)
+        exp = f"{random.randint(1,12):02d}/{random.randint(25,30)}"
+
+        foto_url = "https://thispersondoesnotexist.com/"
+        foto_path = f"identity_{user.id}.jpg"
+        try:
+            response = requests.get(foto_url, timeout=10, headers={'User-Agent': 'Mozilla/5.0'})
+            if response.status_code == 200:
+                with open(foto_path, 'wb') as f:
+                    f.write(response.content)
+        except Exception as e:
+            print(f"Error descargando foto: {e}")
+
+        texto = (
+            f"🕵️ <b>{NOMBRE_BOT} | Identidad Completa</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Nombre:</b> {nombre}\n"
+            f"➤ <b>Nacimiento:</b> {nacimiento}\n"
+            f"➤ <b>Dirección:</b> {direccion}\n"
+            f"➤ <b>Teléfono:</b> {telefono}\n"
+            f"➤ <b>Email:</b> {email}\n"
+            f"➤ <b>Trabajo:</b> {trabajo}\n"
+            f"➤ <b>Empresa:</b> {empresa}\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"💳 <b>Tarjeta:</b> <code>{tarjeta_completa}</code>\n"
+            f"➤ <b>CVV:</b> {cvv} | <b>Exp:</b> {exp}\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
+        )
+
+        if os.path.exists(foto_path):
+            await update.message.reply_photo(
+                photo=open(foto_path, 'rb'),
+                caption=texto,
+                parse_mode='HTML'
+            )
+            os.remove(foto_path)
+            await msg.delete()
+        else:
+            await msg.edit_text(texto, parse_mode='HTML')
+
+    except Exception as e:
+        await msg.edit_text(f"❌ Error al generar identidad: {e}")
+        if os.path.exists(f"identity_{user.id}.jpg"):
+            os.remove(f"identity_{user.id}.jpg")
+
+
+# ============ BÚSQUEDA DE USUARIOS (WHATSMYNAME) ============
+async def user_search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
+    if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
+
+    if not context.args:
+        return await update.message.reply_text("❌ Uso: `.user <nombre_de_usuario>`\nEj: `.user johndoe`")
+
+    username = context.args[0].strip()
+    msg = await update.message.reply_text(f"🔍 Buscando `{username}` en múltiples plataformas...")
+
+    try:
+        url = f"https://whatsmyname.app/?q={username}"
+        
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+        }
+        response = requests.get(url, headers=headers, timeout=20)
+        
+        if response.status_code != 200:
+            return await msg.edit_text("❌ Error al consultar WhatsMyName. Intenta de nuevo.")
+
+        import re
+        html = response.text
+        encontrados = []
+        
+        patron_sitios = re.findall(r'<td[^>]*>([^<]+)</td>.*?<a[^>]*href="([^"]+)"[^>]*>', html, re.DOTALL)
+        
+        for sitio, link in patron_sitios:
+            sitio_limpio = sitio.strip()
+            if sitio_limpio and link and username.lower() in link.lower():
+                if 'whatsmyname' not in link.lower() and 'github.com' not in link.lower():
+                    encontrados.append((sitio_limpio, link))
+
+        if not encontrados:
+            todos_links = re.findall(r'<a[^>]*href="([^"]*' + re.escape(username) + r'[^"]*)"[^>]*>([^<]*)</a>', html, re.IGNORECASE)
+            for link, texto in todos_links:
+                if 'whatsmyname' not in link.lower():
+                    encontrados.append((texto.strip() or 'Perfil', link))
+
+        encontrados = list(set(encontrados))[:15]
+
+        if not encontrados:
+            return await msg.edit_text(
+                f"🔍 <b>Búsqueda de Usuario</b>\n"
+                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"➤ <b>Usuario:</b> <code>{username}</code>\n"
+                f"➤ <b>Resultado:</b> ❌ No se encontraron perfiles públicos.\n"
+                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"💡 <i>Puede que el usuario no exista o las plataformas bloqueen la consulta.</i>",
+                parse_mode='HTML'
+            )
+
+        texto = (
+            f"🔍 <b>{NOMBRE_BOT} | User Recon</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Usuario:</b> <code>{username}</code>\n"
+            f"➤ <b>Encontrado en {len(encontrados)} sitios:</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        )
+
+        for sitio, link in encontrados:
+            link_mostrar = link if len(link) < 50 else link[:47] + "..."
+            texto += f"✅ <b>{sitio[:20]}:</b> <a href='{link}'>Ver perfil</a>\n"
+
+        texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        texto += f"〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
+
+        await msg.edit_text(texto, parse_mode='HTML', disable_web_page_preview=True)
+
+    except Exception as e:
+        await msg.edit_text(f"❌ Error en la búsqueda: {e}")
+
 # ============ COMANDOS OSINT (IP Y RIESGO) ============
 async def myip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -794,7 +946,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmds_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
-    caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 14\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
+    caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 16\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
     keyboard = [[InlineKeyboardButton("⚡ Gateways", callback_data='menu_gateways', api_kwargs={"style": "primary"}), InlineKeyboardButton("⚙️ Tools", callback_data='menu_tools', api_kwargs={"style": "primary"})], [InlineKeyboardButton("📰 References ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"}), InlineKeyboardButton("🆓 Free Group ↗", url="https://t.me/tu_grupo", api_kwargs={"style": "success"})], [InlineKeyboardButton("📈 Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"}), InlineKeyboardButton("💸 Buy Kaori ↗", url="https://t.me/tu_contacto", api_kwargs={"style": "success"})]]
     if es_admin(user.id): keyboard.append([InlineKeyboardButton("👑 Panel de Control", callback_data='owner_panel', api_kwargs={"style": "danger"})])
     try:
@@ -1313,13 +1465,13 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # ============ PANEL PRINCIPAL ============
     elif query.data == 'btn_back_main':
-        caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 14\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
+        caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 16\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
         keyboard = [[InlineKeyboardButton("⚡ Gateways", callback_data='menu_gateways', api_kwargs={"style": "primary"}), InlineKeyboardButton("⚙️ Tools", callback_data='menu_tools', api_kwargs={"style": "primary"})], [InlineKeyboardButton("📈 Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"})]]
         if es_admin(user.id): keyboard.append([InlineKeyboardButton("👑 Panel de Control", callback_data='owner_panel', api_kwargs={"style": "danger"})])
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
     elif query.data == 'menu_tools':
-        tools_text = f"⚙️ <b>{NOMBRE_BOT} | Tools</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n1️⃣ `/gen` - Generar Tarjetas\n2️⃣ `/bin` - Consultar BIN\n3️⃣ `/me` - Ver tu Perfil\n4️⃣ `/check_gratis` - Validación Luhn\n5️⃣ `/mass1` - Verificador Masivo\n6️⃣ `/mislives` - Descargar LIVES\n7️⃣ `/daily` - Reclamar créditos\n8️⃣ `/buyvip` - Comprar VIP\n9️⃣ `/stealth` - Modo Incógnito\n🔟 `/dir` - Generar Dirección\n1️⃣1️⃣ `/down` - Descargar Video/Fotos\n1️⃣2️⃣ `.ip` - Info de IP\n1️⃣3️⃣ `.fake` - Identidad Falsa\n1️⃣4️⃣ `.info` - Info de Teléfono\n1️⃣5️⃣ `.myip` - Ver tu IP\n1️⃣6️⃣ `.risk` - Riesgo de IP\n1️⃣7️⃣ `.sms` - Número Virtual SMS\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Usa con <code>/</code> o <code>.</code></i>"
+        tools_text = f"⚙️ <b>{NOMBRE_BOT} | Tools</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n1️⃣ `/gen` - Generar Tarjetas\n2️⃣ `/bin` - Consultar BIN\n3️⃣ `/me` - Ver tu Perfil\n4️⃣ `/check_gratis` - Validación Luhn\n5️⃣ `/mass1` - Verificador Masivo\n6️⃣ `/mislives` - Descargar LIVES\n7️⃣ `/daily` - Reclamar créditos\n8️⃣ `/buyvip` - Comprar VIP\n9️⃣ `/stealth` - Modo Incógnito\n🔟 `/dir` - Generar Dirección\n1️⃣1️⃣ `/down` - Descargar Video/Fotos\n1️⃣2️⃣ `.ip` - Info de IP\n1️⃣3️⃣ `.fake` - Identidad Falsa\n1️⃣4️⃣ `.info` - Info de Teléfono\n1️⃣5️⃣ `.myip` - Ver tu IP\n1️⃣6️⃣ `.risk` - Riesgo de IP\n1️⃣7️⃣ `.sms` - Número Virtual SMS\n1️⃣8️⃣ `.identity` - Identidad Completa con Foto\n1️⃣9️⃣ `.user` - Buscar Usuario en Redes\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Usa con <code>/</code> o <code>.</code></i>"
         try: await query.message.edit_caption(caption=tools_text, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🚫 Back", callback_data='btn_back_main', api_kwargs={"style": "danger"})]]), parse_mode='HTML')
         except: pass
 
@@ -1365,6 +1517,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'myip': await myip_cmd(update, context)
         elif cmd == 'risk': await risk_cmd(update, context)
         elif cmd == 'sms': await sms_menu_cmd(update, context)
+        elif cmd == 'identity': await identity_cmd(update, context)
+        elif cmd == 'user': await user_search_cmd(update, context)
 
 # ============ ARRANQUE ============
 async def post_init(application: Application) -> None:
@@ -1407,12 +1561,14 @@ def main():
     app.add_handler(CommandHandler("myip", myip_cmd))
     app.add_handler(CommandHandler("risk", risk_cmd))
     app.add_handler(CommandHandler("sms", sms_menu_cmd))
+    app.add_handler(CommandHandler("identity", identity_cmd))
+    app.add_handler(CommandHandler("user", user_search_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 32.0 - Amazon Ignorant Verif).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 33.0 - Identity & User Recon).")
     try:
         app.run_polling()
     except Exception as e:
