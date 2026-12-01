@@ -306,41 +306,58 @@ PLATAFORMAS = {
     "Netflix": "Netflix"
 }
 
-async def sms_menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Muestra el menú de plataformas."""
-    user = update.effective_user
-    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
-    
-    keyboard = []
-    # Crear botones de 2 en 2
-    row = []
-    for nombre, interno in PLATAFORMAS.items():
-        row.append(InlineKeyboardButton(nombre, callback_data=f"sms_plat_{interno}"))
-        if len(row) == 2:
-            keyboard.append(row)
-            row = []
-    if row: keyboard.append(row)
-    
-    keyboard.append([InlineKeyboardButton("❌ Cerrar", callback_data="sms_close")])
-    
-    texto = (
-        f"📱 <b>{NOMBRE_BOT} | SMS Virtual</b>\n"
-        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-        f"➤ Selecciona la plataforma para la que necesitas el número:\n"
-    )
-    await update.message.reply_text(texto, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
-
 async def sms_platform_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Cuando el usuario elige una plataforma, busca países disponibles."""
+    """Cuando el usuario elige una plataforma, busca países disponibles y cuenta cuántos números hay."""
     query = update.callback_query
     await query.answer()
     
     plataforma_interna = query.data.replace("sms_plat_", "")
     context.user_data['sms_plataforma'] = plataforma_interna
     
-    await query.edit_message_text(f"⏳ Buscando países disponibles para {plataforma_interna}...")
+    await query.edit_message_text(f"⏳ Buscando países y contando números para {plataforma_interna}...")
     
     try:
+        client = TempNumberClient()
+        paises_comunes = ["United States", "United Kingdom", "Canada", "France", "Germany", "Netherlands", "Sweden"]
+        paises_disponibles = [] # Aquí guardaremos tuplas (pais, cantidad)
+        
+        for pais in paises_comunes:
+            try:
+                numeros = client.get_numbers(country_name=pais)
+                if numeros:
+                    # --- AQUÍ CONTAMOS LOS NÚMEROS ---
+                    cantidad = len(numeros)
+                    paises_disponibles.append((pais, cantidad))
+                    # ---------------------------------
+            except: pass
+            
+        if not paises_disponibles:
+            return await query.edit_message_text(f"❌ No hay países disponibles para {plataforma_interna} en este momento. Intenta con otra plataforma.")
+        
+        keyboard = []
+        row = []
+        for pais, cantidad in paises_disponibles:
+            # --- MOSTRAMOS LA CANTIDAD EN EL BOTÓN ---
+            texto_boton = f"{pais} ({cantidad})"
+            row.append(InlineKeyboardButton(texto_boton, callback_data=f"sms_pais_{pais}"))
+            if len(row) == 2:
+                keyboard.append(row)
+                row = []
+        if row: keyboard.append(row)
+        
+        keyboard.append([InlineKeyboardButton("🔙 Volver", callback_data="sms_back")])
+        
+        await query.edit_message_text(
+            f"🌍 <b>{NOMBRE_BOT} | Países Disponibles</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ Plataforma: <b>{plataforma_interna}</b>\n"
+            f"➤ Selecciona un país (el número indica cuántos hay):",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode='HTML'
+        )
+        
+    except Exception as e:
+        await query.edit_message_text(f"❌ Error al buscar países: {e}")
         client = TempNumberClient()
         # La API de tempnumber no tiene un método directo para "países por servicio" en su SDK público,
         # así que probamos con una lista de países comunes y vemos cuáles devuelven números.
