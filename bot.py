@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 31.0 - SMS Interactivo, Historial Filtrado, Anti-Duplicados DB + OSINT + Downloader
+Versión 32.0 - SMS + Verificación Amazon con Ignorant + OSINT + Downloader
 """
 
 import re
@@ -31,6 +31,14 @@ try:
 except ImportError:
     SMS_DISPONIBLE = False
     print("⚠️ Librería 'tempnumber' no instalada. Los comandos .sms y .code no funcionarán.")
+
+# --- LIBRERÍA IGNORANT (PARA AMAZON) ---
+try:
+    import ignorant
+    IGNORANT_DISPONIBLE = True
+except ImportError:
+    IGNORANT_DISPONIBLE = False
+    print("⚠️ Librería 'ignorant' no instalada. La verificación de Amazon estará desactivada.")
 
 # ============ CONFIGURACIÓN ============
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
@@ -78,7 +86,6 @@ def init_db():
         c.execute('''CREATE TABLE IF NOT EXISTS config (clave TEXT PRIMARY KEY, valor TEXT)''')
         c.execute('''CREATE TABLE IF NOT EXISTS rate_limit (usuario_id INTEGER, timestamp REAL)''')
         c.execute('''CREATE TABLE IF NOT EXISTS bin_cache (bin TEXT PRIMARY KEY, info TEXT, fecha_actualizacion TEXT)''')
-        # NUEVA TABLA: Almacena los números usados de por vida
         c.execute('''CREATE TABLE IF NOT EXISTS numeros_usados (numero TEXT PRIMARY KEY, fecha TEXT)''')
         conn.commit()
     except Exception as e:
@@ -316,8 +323,7 @@ def get_rango(user_id, nombre):
     if es_vip(user_id): return f"⭐ {nombre} » PREMIUM"
     return f"👤 {nombre} » FREE"
 
-# ============ SISTEMA DE SMS INTERACTIVO (MEJORADO v31) ============
-
+# ============ SISTEMA DE SMS INTERACTIVO MEJORADO ============
 sesiones_sms = {}
 
 PLATAFORMAS_PATRONES = {
@@ -349,12 +355,44 @@ def _sms_coincide_plataforma(msg, plataforma):
     cuerpo = str(msg.get("Messagebody", "") or "").lower()
     return bool(re.search(patron, remitente, re.I) or re.search(patron, cuerpo, re.I))
 
+async def verificar_amazon_ignorant(numero_completo):
+    if not IGNORANT_DISPONIBLE:
+        return False
+    
+    numero_limpio = re.sub(r'\D', '', numero_completo)
+    
+    # Heurística para separar código de país
+    if numero_limpio.startswith('1') and len(numero_limpio) == 11:
+        country_code = "1"
+        phone = numero_limpio[1:]
+    else:
+        country_code = numero_limpio[:2]
+        phone = numero_limpio[2:]
+    
+    try:
+        loop = asyncio.get_running_loop()
+        
+        def run_ignorant():
+            try:
+                resultado = subprocess.run(
+                    ["ignorant", country_code, phone, "--only-used", "--no-color", "--no-clear"],
+                    capture_output=True, text=True, timeout=20
+                )
+                return "amazon" in resultado.stdout.lower()
+            except Exception as e:
+                print(f"❌ Error ejecutando ignorant: {e}")
+                return False
+        
+        return await loop.run_in_executor(None, run_ignorant)
+    except Exception as e:
+        print(f"❌ Error en verificar_amazon_ignorant: {e}")
+        return False
+
 async def sms_menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not SMS_DISPONIBLE: return await update.message.reply_text("❌ El servicio de SMS no está disponible.")
 
-    # Cancelar escucha previa automáticamente al abrir el menú de nuevo
     sesion_previa = sesiones_sms.pop(user.id, None)
     if sesion_previa and sesion_previa.get("task"):
         sesion_previa["task"].cancel()
@@ -388,8 +426,7 @@ async def sms_platform_selected(update: Update, context: ContextTypes.DEFAULT_TY
         loop = asyncio.get_running_loop()
 
         def obtener_pais(pais):
-            try:
-                return pais, client.get_numbers(country_name=pais) or []
+            try: return pais, client.get_numbers(country_name=pais) or []
             except: return pais, []
 
         tareas = [loop.run_in_executor(None, obtener_pais, p) for p in paises_comunes]
@@ -427,7 +464,7 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
     if sesion and sesion.get("task") and not sesion["task"].done():
         return await query.edit_message_text("⏳ Ya tienes una escucha de SMS activa. Usa /sms para cancelarla y elegir otro.")
 
-    await query.edit_message_text(f"⏳ Buscando un número nuevo en {pais} (esto puede tardar)...")
+    await query.edit_message_text(f"⏳ Buscando un número nuevo en {pais}...")
 
     try:
         client = TempNumberClient()
@@ -441,46 +478,47 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
         if not numeros: return await query.edit_message_text("❌ No se pudo obtener número. Intenta de nuevo.")
 
         numero_elegido = None
-        usado_antes = False
         intentos = 0
-        max_intentos = 10 # Evitar bucles infinitos si hay muchos números
+        max_intentos = 10
+        es_amazon = (plataforma == "Amazon")
 
-        # Iterar buscando un número que NO esté en la DB
         for item in numeros:
             if intentos >= max_intentos: break
             
             temp_num = _extraer_numero(item)
             if not temp_num: continue
             
-            # 1. Si ya lo usamos antes, lo saltamos
             if numero_ya_usado(temp_num): continue
             
-            # 2. Revisar historial de la API
             try:
                 historial = await loop.run_in_executor(None, client.get_messages, temp_num) or []
-                # Si algun mensaje coincide con la plataforma, tiene historial
                 tiene_historial = any(_sms_coincide_plataforma(m, plataforma) for m in historial)
                 if tiene_historial:
-                    # Tiene historial, lo guardamos como usado y pasamos al siguiente
                     guardar_numero_usado(temp_num)
                     intentos += 1
                     continue 
             except:
-                pass # Si falla la consulta, lo tomamos por si acaso
-                
-            # Si pasó los filtros, es el elegido
+                intentos += 1
+                continue
+            
+            if es_amazon:
+                await query.edit_message_text(f"⏳ Verificando cuenta de Amazon... (intento {intentos+1})")
+                esta_registrado = await verificar_amazon_ignorant(temp_num)
+                if esta_registrado:
+                    guardar_numero_usado(temp_num)
+                    intentos += 1
+                    continue
+            
             numero_elegido = temp_num
             break
 
         if not numero_elegido:
-            # Fallback extremo: si todos estaban usados o con historial, tomamos el último de la lista
-            numero_elegido = _extraer_numero(numeros[-1]) 
-            if not numero_elegido: return await query.edit_message_text("❌ Números inválidos devueltos por la API.")
+            return await query.edit_message_text(
+                f"⚠️ No se encontraron números nuevos y limpios para {plataforma} en {pais}.\n"
+                f"{'Todos los revisados ya tienen cuenta de Amazon.' if es_amazon else 'Intenta con otro país o plataforma.'}"
+            )
 
-        # Registrar el número en la base de datos para NUNCA volver a darlo
         guardar_numero_usado(numero_elegido)
-        
-        # Guardamos el tiempo exacto de inicio
         tiempo_inicio = time.time()
 
         texto = (
@@ -514,7 +552,7 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
     client = TempNumberClient()
     loop = asyncio.get_running_loop()
 
-    tiempo_maximo = 300 # 5 minutos
+    tiempo_maximo = 300
     inicio_escucha = time.time()
     mensajes_enviados = set()
 
@@ -538,8 +576,6 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
                 
                 if msg_id in mensajes_enviados: continue
 
-                # LÓGICA DE TIEMPO ESTRICTA:
-                # Intentar sacar el timestamp del SMS de la API
                 es_nuevo = True
                 for campo in ("ReceivedTime", "receivedAt", "timestamp", "date"):
                     val = m.get(campo)
@@ -548,14 +584,13 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
                         if isinstance(val, (int, float)):
                             ts = float(val)
                             if ts > 1e12: ts /= 1000.0
-                            if ts < (tiempo_inicio - 10): es_nuevo = False # Damos 10 seg de margen
+                            if ts < (tiempo_inicio - 10): es_nuevo = False 
                             break
                         dt = datetime.fromisoformat(str(val).replace("Z", "+00:00"))
                         if dt.timestamp() < (tiempo_inicio - 10): es_nuevo = False
                         break
                     except: continue
 
-                # Si detectamos que es viejo, lo ignoramos y lo marcamos como enviado para no procesarlo de nuevo
                 if not es_nuevo:
                     mensajes_enviados.add(msg_id)
                     continue
@@ -1136,7 +1171,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif query.data.startswith('sms_pais_'):
         await sms_country_selected(update, context)
     elif query.data == 'sms_back':
-        # Cancelar escucha previa si existe
         sesion_previa = sesiones_sms.pop(user.id, None)
         if sesion_previa and sesion_previa.get("task"):
             sesion_previa["task"].cancel()
@@ -1378,7 +1412,7 @@ def main():
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 31.0 - Anti-Duplicados DB).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 32.0 - Amazon Ignorant Verif).")
     try:
         app.run_polling()
     except Exception as e:
