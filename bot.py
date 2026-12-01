@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 34.0 - Menú Paginado + Identity Fix + User Recon Fallback
+Versión 35.0 - EXIF + Ignorant Multi-Red + Menú Paginado + Buy Sukuna
 """
 
 import re
@@ -24,26 +24,31 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMe
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes, CallbackQueryHandler
 from telegram.request import HTTPXRequest
 
-# --- LIBRERÍA PARA SMS TEMPORALES ---
+# --- LIBRERÍAS EXTRA ---
 try:
     from tempnumber import TempNumberClient
     SMS_DISPONIBLE = True
 except ImportError:
     SMS_DISPONIBLE = False
-    print("⚠️ Librería 'tempnumber' no instalada. Los comandos .sms y .code no funcionarán.")
 
-# --- LIBRERÍA IGNORANT (PARA AMAZON) ---
 try:
     import ignorant
     IGNORANT_DISPONIBLE = True
 except ImportError:
     IGNORANT_DISPONIBLE = False
-    print("⚠️ Librería 'ignorant' no instalada. La verificación de Amazon estará desactivada.")
+    print("⚠️ 'ignorant' no instalada. Verificación de redes desactivada.")
+
+try:
+    from PIL import Image
+    from PIL.ExifTags import TAGS, GPSTAGS
+    PIL_DISPONIBLE = True
+except ImportError:
+    PIL_DISPONIBLE = False
+    print("⚠️ 'Pillow' no instalada. El comando .exif no funcionará.")
 
 # ============ CONFIGURACIÓN ============
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
-if not TOKEN:
-    raise ValueError("❌ Falta la variable de entorno TELEGRAM_TOKEN en Render")
+if not TOKEN: raise ValueError("❌ Falta TELEGRAM_TOKEN en Render")
 
 START_IMAGE = "https://i.imgur.com/RHvnM05.jpg"
 OWNER_ID = 6073662581
@@ -61,12 +66,11 @@ NOMBRE_BOT = "Sukuna Chk"
 cola_descargas = asyncio.Queue()
 archivos_audio = {}
 
-# ============ SERVIDOR WEB PARA RENDER ============
+# ============ SERVIDOR WEB ============
 web_app = Flask(__name__)
 
 @web_app.route('/')
-def health_check():
-    return "Bot funcionando correctamente", 200
+def health_check(): return "Bot funcionando correctamente", 200
 
 def run_web_server():
     port = int(os.environ.get("PORT", 8080))
@@ -88,8 +92,7 @@ def init_db():
         c.execute('''CREATE TABLE IF NOT EXISTS bin_cache (bin TEXT PRIMARY KEY, info TEXT, fecha_actualizacion TEXT)''')
         c.execute('''CREATE TABLE IF NOT EXISTS numeros_usados (numero TEXT PRIMARY KEY, fecha TEXT)''')
         conn.commit()
-    except Exception as e:
-        print(f"Error inicializando DB: {e}")
+    except Exception as e: print(f"Error DB: {e}")
     finally:
         if 'conn' in locals(): conn.close()
 
@@ -106,7 +109,7 @@ def guardar_nombre(nombre):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
         c.execute("INSERT OR REPLACE INTO config (clave, valor) VALUES ('nombre_bot', ?)", (nombre,)); conn.commit()
-    except Exception as e: print(f"Error guardando nombre: {e}")
+    except: pass
     finally:
         if 'conn' in locals(): conn.close()
 
@@ -144,8 +147,7 @@ def obtener_usuario(uid):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
         c.execute("SELECT id, nombre, username, es_vip, esta_baneado, crds_usadas, fecha_expiracion, creditos, ultimo_diario FROM usuarios WHERE id = ?", (uid,))
-        res = c.fetchone()
-        return res
+        return c.fetchone()
     except: return None
     finally:
         if 'conn' in locals(): conn.close()
@@ -158,7 +160,7 @@ def registrar_usuario(uid, nombre, username):
             exp = (datetime.now() + timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
             c.execute("INSERT INTO usuarios (id, nombre, username, fecha_registro, fecha_expiracion) VALUES (?, ?, ?, ?, ?)", (uid, nombre, username, datetime.now().isoformat(), exp))
             conn.commit()
-    except Exception as e: print(f"Error registrando usuario: {e}")
+    except: pass
     finally:
         if 'conn' in locals(): conn.close()
 
@@ -170,7 +172,7 @@ def cambiar_vip(uid, estado):
             c.execute("UPDATE usuarios SET es_vip = 1, fecha_expiracion = ? WHERE id = ?", (exp, uid))
         else: c.execute("UPDATE usuarios SET es_vip = 0 WHERE id = ?", (uid,))
         conn.commit()
-    except Exception as e: print(f"Error cambiando VIP: {e}")
+    except: pass
     finally:
         if 'conn' in locals(): conn.close()
 
@@ -178,7 +180,7 @@ def agregar_creditos(uid, cantidad):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
         c.execute("UPDATE usuarios SET creditos = creditos + ? WHERE id = ?", (cantidad, uid)); conn.commit()
-    except Exception as e: print(f"Error agregando créditos: {e}")
+    except: pass
     finally:
         if 'conn' in locals(): conn.close()
 
@@ -186,7 +188,7 @@ def quitar_creditos(uid, cantidad):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
         c.execute("UPDATE usuarios SET creditos = creditos - ? WHERE id = ?", (cantidad, uid)); conn.commit()
-    except Exception as e: print(f"Error quitando créditos: {e}")
+    except: pass
     finally:
         if 'conn' in locals(): conn.close()
 
@@ -194,25 +196,23 @@ def guardar_live(tarjeta, usuario_id):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
         c.execute("INSERT INTO lives_guardadas (tarjeta, usuario_id, fecha) VALUES (?, ?, ?)", (tarjeta, usuario_id, datetime.now().isoformat())); conn.commit()
-    except Exception as e: print(f"Error guardando live: {e}")
+    except: pass
     finally:
         if 'conn' in locals(): conn.close()
 
 def obtener_lives(usuario_id):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-        c.execute("SELECT tarjeta FROM lives_guardadas WHERE usuario_id = ?", (usuario_id,)); res = c.fetchall()
-        return res
+        c.execute("SELECT tarjeta FROM lives_guardadas WHERE usuario_id = ?", (usuario_id,)); return c.fetchall()
     except: return []
     finally:
         if 'conn' in locals(): conn.close()
 
-# ============ BASE DE DATOS DE NÚMEROS USADOS ============
+# ============ NÚMEROS USADOS DB ============
 def numero_ya_usado(numero):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-        c.execute("SELECT numero FROM numeros_usados WHERE numero = ?", (numero,))
-        return c.fetchone() is not None
+        c.execute("SELECT numero FROM numeros_usados WHERE numero = ?", (numero,)); return c.fetchone() is not None
     except: return False
     finally:
         if 'conn' in locals(): conn.close()
@@ -220,9 +220,8 @@ def numero_ya_usado(numero):
 def guardar_numero_usado(numero):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-        c.execute("INSERT OR IGNORE INTO numeros_usados (numero, fecha) VALUES (?, ?)", (numero, datetime.now().isoformat()))
-        conn.commit()
-    except Exception as e: print(f"Error guardando número: {e}")
+        c.execute("INSERT OR IGNORE INTO numeros_usados (numero, fecha) VALUES (?, ?)", (numero, datetime.now().isoformat())); conn.commit()
+    except: pass
     finally:
         if 'conn' in locals(): conn.close()
 
@@ -235,29 +234,21 @@ def consultar_bin(bin_number):
         resultado = c.fetchone()
         if resultado:
             info_json, fecha = resultado
-            fecha_cache = datetime.fromisoformat(fecha)
-            if (datetime.now() - fecha_cache).days < 7:
+            if (datetime.now() - datetime.fromisoformat(fecha)).days < 7:
                 return json.loads(info_json)
 
-        url = f"https://lookup.binlist.net/{bin_number}"
-        response = requests.get(url, timeout=5)
+        response = requests.get(f"https://lookup.binlist.net/{bin_number}", timeout=5)
         if response.status_code == 200:
             data = response.json()
             info = {
-                'scheme': data.get('scheme', 'N/A'),
-                'type': data.get('type', 'N/A'),
-                'brand': data.get('brand', 'N/A'),
-                'bank': data.get('bank', {}).get('name', 'N/A'),
-                'country': data.get('country', {}).get('name', 'N/A'),
-                'emoji': data.get('country', {}).get('emoji', '🏳️')
+                'scheme': data.get('scheme', 'N/A'), 'type': data.get('type', 'N/A'),
+                'brand': data.get('brand', 'N/A'), 'bank': data.get('bank', {}).get('name', 'N/A'),
+                'country': data.get('country', {}).get('name', 'N/A'), 'emoji': data.get('country', {}).get('emoji', '🏳️')
             }
-            c.execute("INSERT OR REPLACE INTO bin_cache (bin, info, fecha_actualizacion) VALUES (?, ?, ?)",
-                      (bin_number, json.dumps(info), datetime.now().isoformat()))
-            conn.commit()
-            return info
+            c.execute("INSERT OR REPLACE INTO bin_cache (bin, info, fecha_actualizacion) VALUES (?, ?, ?)", (bin_number, json.dumps(info), datetime.now().isoformat()))
+            conn.commit(); return info
         return None
-    except Exception as e:
-        return None
+    except: return None
     finally:
         if 'conn' in locals(): conn.close()
 
@@ -269,11 +260,9 @@ def check_rate_limit(usuario_id, limite=10):
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
         c.execute("DELETE FROM rate_limit WHERE timestamp < ?", (ahora - 60,))
         c.execute("SELECT COUNT(*) FROM rate_limit WHERE usuario_id = ?", (usuario_id,))
-        intentos = c.fetchone()[0]
-        if intentos >= limite: return False
+        if c.fetchone()[0] >= limite: return False
         c.execute("INSERT INTO rate_limit (usuario_id, timestamp) VALUES (?, ?)", (usuario_id, ahora))
-        conn.commit()
-        return True
+        conn.commit(); return True
     except: return True
     finally:
         if 'conn' in locals(): conn.close()
@@ -323,7 +312,7 @@ def get_rango(user_id, nombre):
     if es_vip(user_id): return f"⭐ {nombre} » PREMIUM"
     return f"👤 {nombre} » FREE"
 
-# ============ SISTEMA DE SMS INTERACTIVO ============
+# ============ SISTEMA DE SMS ============
 sesiones_sms = {}
 
 PLATAFORMAS_PATRONES = {
@@ -342,10 +331,8 @@ PLATAFORMAS_PATRONES = {
 PLATAFORMAS = {nombre: nombre for nombre in PLATAFORMAS_PATRONES}
 
 def _extraer_numero(item):
-    if isinstance(item, dict):
-        return item.get("ToNumber") or item.get("number") or item.get("phone")
-    if isinstance(item, str):
-        return item
+    if isinstance(item, dict): return item.get("ToNumber") or item.get("number") or item.get("phone")
+    if isinstance(item, str): return item
     return None
 
 def _sms_coincide_plataforma(msg, plataforma):
@@ -355,8 +342,11 @@ def _sms_coincide_plataforma(msg, plataforma):
     cuerpo = str(msg.get("Messagebody", "") or "").lower()
     return bool(re.search(patron, remitente, re.I) or re.search(patron, cuerpo, re.I))
 
-async def verificar_amazon_ignorant(numero_completo):
+async def verificar_red_ignorant(numero_completo, plataforma):
     if not IGNORANT_DISPONIBLE: return False
+    # Ignorant soporta Amazon, Instagram, Snapchat de forma nativa
+    plataformas_soportadas = ["Amazon", "Instagram"] 
+    if plataforma not in plataformas_soportadas: return False
     
     numero_limpio = re.sub(r'\D', '', numero_completo)
     if numero_limpio.startswith('1') and len(numero_limpio) == 11:
@@ -372,7 +362,7 @@ async def verificar_amazon_ignorant(numero_completo):
                     ["ignorant", country_code, phone, "--only-used", "--no-color", "--no-clear"],
                     capture_output=True, text=True, timeout=20
                 )
-                return "amazon" in resultado.stdout.lower()
+                return plataforma.lower() in resultado.stdout.lower()
             except: return False
         return await loop.run_in_executor(None, run_ignorant)
     except: return False
@@ -383,8 +373,7 @@ async def sms_menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not SMS_DISPONIBLE: return await update.message.reply_text("❌ El servicio de SMS no está disponible.")
 
     sesion_previa = sesiones_sms.pop(user.id, None)
-    if sesion_previa and sesion_previa.get("task"):
-        sesion_previa["task"].cancel()
+    if sesion_previa and sesion_previa.get("task"): sesion_previa["task"].cancel()
 
     keyboard, row = [], []
     for nombre in PLATAFORMAS:
@@ -462,7 +451,6 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
         if not numeros: return await query.edit_message_text("❌ No se pudo obtener número. Intenta de nuevo.")
 
         numero_elegido, intentos, max_intentos = None, 0, 10
-        es_amazon = (plataforma == "Amazon")
 
         for item in numeros:
             if intentos >= max_intentos: break
@@ -475,9 +463,10 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
                     guardar_numero_usado(temp_num); intentos += 1; continue 
             except: intentos += 1; continue
             
-            if es_amazon:
-                await query.edit_message_text(f"⏳ Verificando cuenta de Amazon... (intento {intentos+1})")
-                if await verificar_amazon_ignorant(temp_num):
+            # Verificación con Ignorant para Amazon e Instagram
+            if plataforma in ["Amazon", "Instagram"]:
+                await query.edit_message_text(f"⏳ Verificando si el número ya tiene cuenta de {plataforma}... (intento {intentos+1})")
+                if await verificar_red_ignorant(temp_num, plataforma):
                     guardar_numero_usado(temp_num); intentos += 1; continue
             
             numero_elegido = temp_num; break
@@ -485,7 +474,7 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
         if not numero_elegido:
             return await query.edit_message_text(
                 f"⚠️ No se encontraron números nuevos para {plataforma} en {pais}.\n"
-                f"{'Todos tienen cuenta de Amazon.' if es_amazon else 'Intenta con otro país.'}"
+                f"Intenta con otro país o plataforma."
             )
 
         guardar_numero_usado(numero_elegido)
@@ -564,6 +553,74 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
         try: await context.bot.send_message(chat_id=chat_id, text=f"⏳ <b>Tiempo agotado</b>\nNo llegaron SMS en 5 min.", parse_mode='HTML')
         except: pass
 
+# ============ EXTRACTOR DE METADATOS EXIF ============
+async def exif_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
+    if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
+    if not PIL_DISPONIBLE: return await update.message.reply_text("❌ Pillow no está instalado en el servidor.")
+
+    if not update.message.reply_to_message or not update.message.reply_to_message.photo:
+        return await update.message.reply_text("❌ Uso: Responde a una **foto** con el comando `/exif` para extraer sus metadatos.")
+    
+    msg = await update.message.reply_text("⏳ Analizando metadatos...")
+
+    try:
+        photo_file = await update.message.reply_to_message.photo[-1].get_file()
+        file_path = f"exif_{user.id}.jpg"
+        await photo_file.download_to_drive(file_path)
+
+        imagen = Image.open(file_path)
+        info_exif = imagen._getexif()
+
+        if not info_exif:
+            os.remove(file_path)
+            return await msg.edit_text("❌ La imagen no contiene metadatos EXIF (probablemente fue comprimida por Telegram o WhatsApp).")
+
+        datos = {}
+        for tag_id, valor in info_exif.items():
+            tag = TAGS.get(tag_id, tag_id)
+            datos[tag] = valor
+
+        gps_info = ""
+        if "GPSInfo" in datos:
+            gps_data = {}
+            for key in datos["GPSInfo"]:
+                gps_data[GPSTAGS.get(key, key)] = datos["GPSInfo"][key]
+            
+            def convertir_a_grados(coordenadas):
+                def a_grados(val):
+                    d, m, s = val
+                    return float(d) + (float(m) / 60.0) + (float(s) / 3600.0)
+                return a_grados(coordenadas)
+            
+            try:
+                lat = convertir_a_grados(gps_data.get("GPSLatitude", (0,0,0)))
+                lat_ref = gps_data.get("GPSLatitudeRef", "N")
+                lon = convertir_a_grados(gps_data.get("GPSLongitude", (0,0,0)))
+                lon_ref = gps_data.get("GPSLongitudeRef", "E")
+                
+                if lat_ref == "S": lat = -lat
+                if lon_ref == "W": lon = -lon
+                
+                gps_info = f"\n➤ <b>GPS:</b> <a href='https://www.google.com/maps?q={lat},{lon}'>Ver en Google Maps ({lat:.4f}, {lon:.4f})</a>"
+            except: gps_info = "\n➤ <b>GPS:</b> Datos presentes pero corruptos."
+
+        texto = f"📸 <b>{NOMBRE_BOT} | EXIF Data</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        texto += f"➤ <b>Marca:</b> {datos.get('Make', 'N/A')}\n"
+        texto += f"➤ <b>Modelo:</b> {datos.get('Model', 'N/A')}\n"
+        texto += f"➤ <b>Software:</b> {datos.get('Software', 'N/A')}\n"
+        texto += f"➤ <b>Fecha original:</b> {datos.get('DateTimeOriginal', 'N/A')}\n"
+        if gps_info: texto += gps_info + "\n"
+        texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
+
+        await msg.edit_text(texto, parse_mode='HTML', disable_web_page_preview=True)
+
+    except Exception as e:
+        await msg.edit_text(f"❌ Error al procesar la imagen: {e}")
+    finally:
+        if os.path.exists(f"exif_{user.id}.jpg"): os.remove(f"exif_{user.id}.jpg")
+
 # ============ GENERADOR DE IDENTIDAD COMPLETA ============
 async def identity_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -571,23 +628,14 @@ async def identity_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
 
     codigo = context.args[0].lower() if context.args else "es"
-    locales = {
-        'es': 'es_ES', 'us': 'en_US', 'mx': 'es_MX', 'co': 'es_CO', 'ar': 'es_AR',
-        'br': 'pt_BR', 'fr': 'fr_FR', 'de': 'de_DE', 'it': 'it_IT', 'uk': 'en_GB',
-        'ca': 'en_CA', 'au': 'en_AU'
-    }
+    locales = {'es': 'es_ES', 'us': 'en_US', 'mx': 'es_MX', 'co': 'es_CO', 'ar': 'es_AR', 'br': 'pt_BR', 'fr': 'fr_FR', 'de': 'de_DE', 'it': 'it_IT', 'uk': 'en_GB', 'ca': 'en_CA', 'au': 'en_AU'}
     locale = locales.get(codigo, 'es_ES')
 
     msg = await update.message.reply_text("⏳ Generando identidad completa y foto...")
-
     try:
         from faker import Faker
         fake = Faker(locale)
-
-        nombre = fake.name()
-        direccion = fake.address().replace(chr(10), ', ')
-        telefono = fake.phone_number()
-        email = fake.email()
+        nombre, direccion, telefono, email = fake.name(), fake.address().replace(chr(10), ', '), fake.phone_number(), fake.email()
         nacimiento = fake.date_of_birth(minimum_age=18, maximum_age=45).strftime('%d/%m/%Y')
         
         tarjeta_base = "4" + "".join(str(random.randint(0, 9)) for _ in range(14))
@@ -622,81 +670,50 @@ async def identity_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             except:
                 if os.path.exists(foto_path): os.remove(foto_path)
                 await msg.edit_text(texto + "\n\n<i>(No se pudo cargar la foto)</i>", parse_mode='HTML')
-        else:
-            await msg.edit_text(texto + "\n\n<i>(No se pudo cargar la foto)</i>", parse_mode='HTML')
+        else: await msg.edit_text(texto + "\n\n<i>(No se pudo cargar la foto)</i>", parse_mode='HTML')
 
     except Exception as e:
         await msg.edit_text(f"❌ Error al generar identidad: {e}")
         if os.path.exists(f"identity_{user.id}.jpg"): os.remove(f"identity_{user.id}.jpg")
 
-# ============ BÚSQUEDA DE USUARIOS (WHATSMYNAME) ============
+# ============ BÚSQUEDA DE USUARIOS ============
 async def user_search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
-
-    if not context.args: return await update.message.reply_text("❌ Uso: `.user <nombre_de_usuario>`\nEj: `.user johndoe`")
+    if not context.args: return await update.message.reply_text("❌ Uso: `.user <nombre_de_usuario>`")
 
     username = context.args[0].strip()
     msg = await update.message.reply_text(f"🔍 Buscando `{username}`...")
 
     try:
         url = f"https://whatsmyname.app/?q={username}"
-        headers = {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-            'Accept-Language': 'en-US,en;q=0.5'
-        }
+        headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36'}
         response = requests.get(url, headers=headers, timeout=20)
-        
         if response.status_code != 200: raise Exception("Bloqueo")
 
         import re
-        html = response.text
-        encontrados = []
+        html = response.text; encontrados = []
+        patron = re.findall(r'<td[^>]*>([^<]+)</td>.*?<a[^>]*href="([^"]+)"[^>]*>', html, re.DOTALL)
         
-        patron_sitios = re.findall(r'<td[^>]*>([^<]+)</td>.*?<a[^>]*href="([^"]+)"[^>]*>', html, re.DOTALL)
-        
-        for sitio, link in patron_sitios:
+        for sitio, link in patron:
             sitio_limpio = sitio.strip()
             if sitio_limpio and link and username.lower() in link.lower():
                 if 'whatsmyname' not in link.lower() and 'github.com' not in link.lower():
                     encontrados.append((sitio_limpio, link))
 
-        if not encontrados:
-            todos_links = re.findall(r'<a[^>]*href="([^"]*' + re.escape(username) + r'[^"]*)"[^>]*>([^<]*)</a>', html, re.IGNORECASE)
-            for link, texto in todos_links:
-                if 'whatsmyname' not in link.lower(): encontrados.append((texto.strip() or 'Perfil', link))
-
         encontrados = list(set(encontrados))[:15]
-
         if not encontrados:
-            return await msg.edit_text(
-                f"🔍 <b>Búsqueda de Usuario</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                f"➤ <b>Usuario:</b> <code>{username}</code>\n"
-                f"➤ <b>Resultado:</b> ❌ No se encontraron perfiles públicos.\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>",
-                parse_mode='HTML'
-            )
+            return await msg.edit_text(f"🔍 <b>Búsqueda de Usuario</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Usuario:</b> <code>{username}</code>\n➤ <b>Resultado:</b> ❌ No se encontraron perfiles.\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>", parse_mode='HTML')
 
-        texto = (
-            f"🔍 <b>{NOMBRE_BOT} | User Recon</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"➤ <b>Usuario:</b> <code>{username}</code>\n"
-            f"➤ <b>Encontrado en {len(encontrados)} sitios:</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-        )
-
+        texto = f"🔍 <b>{NOMBRE_BOT} | User Recon</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Usuario:</b> <code>{username}</code>\n➤ <b>Encontrado en {len(encontrados)} sitios:</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         for sitio, link in encontrados: texto += f"✅ <b>{sitio[:20]}:</b> <a href='{link}'>Ver perfil</a>\n"
         texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
 
         await msg.edit_text(texto, parse_mode='HTML', disable_web_page_preview=True)
-
     except Exception as e:
         kb = [[InlineKeyboardButton("🔍 Buscar en WhatsMyName ↗", url=f"https://whatsmyname.app/?q={username}")]]
-        await msg.edit_text(
-            f"⚠️ <b>Búsqueda Bloqueada</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"El servidor de <b>WhatsMyName</b> está bloqueando la conexión automática.\n\n"
-            f"➤ Haz clic en el botón para buscar <code>{username}</code> manualmente.",
-            reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML'
-        )
+        await msg.edit_text(f"⚠️ <b>Búsqueda Bloqueada</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\nEl servidor está bloqueando la conexión automática.\n➤ Haz clic abajo para buscar manualmente.", reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
 
 # ============ COMANDOS OSINT ============
 async def myip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -708,20 +725,19 @@ async def myip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def risk_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
-    if not context.args: return await update.message.reply_text("❌ Uso: `.risk <IP>` (Ej: `.risk 8.8.8.8`)")
+    if not context.args: return await update.message.reply_text("❌ Uso: `.risk <IP>`")
     if not SCAM_USER or not SCAM_KEY: return await update.message.reply_text("❌ Faltan credenciales.")
-    ip = context.args[0]
-    msg = await update.message.reply_text("⏳ Consultando riesgo...")
+    ip = context.args[0]; msg = await update.message.reply_text("⏳ Consultando...")
     try:
         data = requests.get(f"https://{SCAM_HOST}/v3/{SCAM_USER}/?key={SCAM_KEY}&ip={ip}", timeout=10).json()
         if data.get("scamalytics", {}).get("status") == "ok":
             scam = data["scamalytics"]; proxy = scam.get("scamalytics_proxy", {})
             texto = f"🕵️ <b>{NOMBRE_BOT} | IP Risk</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>IP:</b> <code>{scam.get('ip', ip)}</code>\n➤ <b>Score:</b> {scam.get('scamalytics_score', 0)}/100\n➤ <b>Riesgo:</b> {scam.get('scamalytics_risk', 'N/A').upper()}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>VPN:</b> {'✅' if proxy.get('is_vpn') else '❌'}\n➤ <b>Datacenter:</b> {'✅' if proxy.get('is_datacenter') else '❌'}\n➤ <b>Proxy:</b> {'✅' if proxy.get('is_resproxy') else '❌'}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
             await msg.edit_text(texto, parse_mode='HTML', disable_web_page_preview=True)
-        else: await msg.edit_text(f"❌ Error API: {data.get('scamalytics', {}).get('status')}")
+        else: await msg.edit_text("❌ Error API.")
     except Exception as e: await msg.edit_text(f"❌ Error: {e}")
 
-# ============ GENERADOR DE DIRECCIONES ============
+# ============ DIRECCIONES ============
 async def dir_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
@@ -730,60 +746,42 @@ async def dir_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not context.args:
         menu = f"⚡ <b>{NOMBRE_BOT} | Address Generator</b>\n➖➖➖➖➖➖➖➖➖➖\n➡️ Use: <code>/dir [country_code]</code>\n➖➖➖➖➖➖➖➖➖➖\n🇪🇸 ES │ 🇹🇷 TR │ 🇺🇸 US │ 🇳🇱 NL\n🇲🇽 MX │ 🇧🇪 BE │ 🇨🇴 CO │ 🇸🇪 SE\n🇦🇷 AR │ 🇳🇴 NO │ 🇧🇷 BR │ 🇫🇮 FI\n🇫🇷 FR │ 🇩🇰 DK │ 🇩🇪 DE │ 🇵🇱 PL\n🇮🇹 IT │ 🇬🇷 GR │ 🇬🇧 UK │ 🇵🇹 PT\n🇨🇦 CA │ 🇨🇭 CH │ 🇨🇱 CL │ 🇦🇹 AT"
         return await update.message.reply_text(menu, parse_mode='HTML')
-    
-    codigo = context.args[0].lower()
-    ultima_dir[user.id] = codigo
-    msg = await update.message.reply_text("⏳ Generando dirección...")
-    await ejecutar_generacion_dir(update, context, user, codigo, msg)
+    await ejecutar_generacion_dir(update, context, user, context.args[0].lower(), await update.message.reply_text("⏳ Generando..."))
 
 async def ejecutar_generacion_dir(update: Update, context: ContextTypes.DEFAULT_TYPE, user, codigo, msg):
     locales = {'es': 'es_ES', 'tr': 'tr_TR', 'us': 'en_US', 'nl': 'nl_NL', 'mx': 'es_MX', 'be': 'nl_BE', 'co': 'es_CO', 'se': 'sv_SE', 'ar': 'es_AR', 'no': 'no_NO', 'br': 'pt_BR', 'fi': 'fi_FI', 'fr': 'fr_FR', 'dk': 'dk_DK', 'de': 'de_DE', 'pl': 'pl_PL', 'it': 'it_IT', 'gr': 'el_GR', 'uk': 'en_GB', 'pt': 'pt_PT', 'ca': 'en_CA', 'ch': 'de_CH', 'cl': 'es_CL', 'at': 'de_AT'}
-    if codigo not in locales: return await msg.edit_text("❌ Código no soportado. Usa /dir para ver la lista.")
-    
+    if codigo not in locales: return await msg.edit_text("❌ Código no soportado.")
     try:
         from faker import Faker
         try: fake = Faker(locales[codigo]); nombre_pais = fake.current_country()
         except: fake = Faker('es_ES'); nombre_pais = codigo.upper()
-
         direccion = fake.address().replace('\n', ', ')
         texto = f"<a href='tg://user?id={user.id}'>{user.first_name}</a>\n<code>.dir {codigo}</code>\n⚡ <b>{NOMBRE_BOT} | Address</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Country:</b> {nombre_pais}\n➤ <b>Full:</b> {direccion}\n➤ <b>City:</b> <code>{fake.city()}</code>\n➤ <b>Phone:</b> <code>{fake.phone_number()}</code>\n➤ <b>ZIP:</b> <code>{fake.postcode()}</code>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
         kb = [[InlineKeyboardButton("🔄 Re-Gen", callback_data='btn_regen_dir', api_kwargs={"style": "primary"})]]
-        
+        ultima_dir[user.id] = codigo
         if msg: await msg.edit_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
         else: await update.callback_query.message.edit_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
     except Exception as e:
         if msg: await msg.edit_text(f"❌ Error: {e}")
 
-# ============ GENERADOR MODO TURBO ============
+# ============ GEN CC ============
 async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
     if not context.args: return await update.message.reply_text("❌ Uso: `.gen BIN|MES|AÑO|CVV`")
     
-    arg_completo = " ".join(context.args).replace('/', '|')
-    partes = arg_completo.split('|')
+    arg = " ".join(context.args).replace('/', '|'); partes = arg.split('|')
     cantidad = 10
-    if len(partes) >= 5 and partes[-1].isdigit():
-        cantidad = min(int(partes[-1]), 50); partes = partes[:-1]
-    arg = "|".join(partes); ultimo_gen[user.id] = {"arg": arg, "cantidad": cantidad}
+    if len(partes) >= 5 and partes[-1].isdigit(): cantidad = min(int(partes[-1]), 50); partes = partes[:-1]
+    ultimo_gen[user.id] = {"arg": "|".join(partes), "cantidad": cantidad}
     
-    bin_num = limpiar_numero(partes[0])[:6]
-    info_bin = consultar_bin(bin_num) 
+    bin_num = limpiar_numero(partes[0])[:6]; info_bin = consultar_bin(bin_num)
     tarjetas = generar_tarjetas(cantidad, partes[0], partes[1] if len(partes)>1 else None, partes[2] if len(partes)>2 else None, partes[3] if len(partes)>3 else None)
     
-    brand = info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'
-    banco = info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'
-    pais = info_bin.get('country', 'N/A').upper() if info_bin else 'N/A'
-    bandera = info_bin.get('emoji', '🏳️') if info_bin else '🏳️'
-    
-    rango = "👤 Anónimo » VIP" if context.user_data.get('stealth') else get_rango(user.id, user.first_name)
-    nombre_mostrar = "Anónimo" if context.user_data.get('stealth') else user.first_name
-
-    texto = f"<a href='tg://user?id={user.id}'>{nombre_mostrar}</a>\n<code>.gen {arg}</code>\n⚡ <b>{NOMBRE_BOT} | CC Gen</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+    texto = f"<a href='tg://user?id={user.id}'>{user.first_name}</a>\n<code>.gen {'|'.join(partes)}</code>\n⚡ <b>{NOMBRE_BOT} | CC Gen</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
     for t in tarjetas: texto += f"<code>{t}</code>\n"
-    texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {bin_num}\n➤ <b>Info:</b> {brand}\n➤ <b>Issuer:</b> {banco}\n➤ <b>Country:</b> {pais} {bandera}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {rango}"
-    
+    texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {bin_num}\n➤ <b>Info:</b> {info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Issuer:</b> {info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Country:</b> {info_bin.get('country', 'N/A').upper() if info_bin else 'N/A'}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
     kb = [[InlineKeyboardButton("⚙️ Re-Gen", callback_data='btn_regen', api_kwargs={"style": "primary"})]]
     await update.message.reply_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
 
@@ -796,7 +794,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if es_owner(user.id): rango = "👑 Fundador"
     elif es_admin(user.id): rango = "🛡️ Admin"
     
-    caption = f"🌸 <b>SUKUNA CHK</b> 🌸\n║  ✨ Nuevo Proyecto ✨            ║\n╚══════════════════════════════════════╝\n\n👤 <b>Usuario:</b> {user.first_name}\n🆔 <b>ID:</b> <code>{user.id}</code>\n🏆 <b>Rango:</b> {rango}\n\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n👉 Usa /cmds para abrir el panel interactivo."
+    caption = f"🌸 <b>{NOMBRE_BOT.upper()}</b> 🌸\n║  ✨ Nuevo Proyecto ✨            ║\n╚══════════════════════════════════════╝\n\n👤 <b>Usuario:</b> {user.first_name}\n🆔 <b>ID:</b> <code>{user.id}</code>\n🏆 <b>Rango:</b> {rango}\n\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n👉 Usa /cmds para abrir el panel interactivo."
     keyboard = [[InlineKeyboardButton("📰 References ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"}), InlineKeyboardButton("📈 Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "success"})]]
     try: await update.message.reply_photo(photo=START_IMAGE, caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     except: await update.message.reply_text(caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
@@ -804,11 +802,11 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmds_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
-    caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 16\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
+    caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 19\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
     keyboard = [
         [InlineKeyboardButton("⚡ Gateways", callback_data='menu_gateways', api_kwargs={"style": "primary"}), InlineKeyboardButton("⚙️ Tools", callback_data='menu_tools', api_kwargs={"style": "primary"})], 
         [InlineKeyboardButton("📰 References ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"}), InlineKeyboardButton("🆓 Free Group ↗", url="https://t.me/tu_grupo", api_kwargs={"style": "success"})], 
-        [InlineKeyboardButton("📈 Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"}), InlineKeyboardButton(f"💸 Buy {NOMBRE_BOT} ↗", url="https://t.me/tu_contacto", api_kwargs={"style": "success"})]
+        [InlineKeyboardButton("📈 Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"}), InlineKeyboardButton("💸 Buy Sukuna ↗", url="https://t.me/tu_contacto", api_kwargs={"style": "success"})]
     ]
     if es_admin(user.id): keyboard.append([InlineKeyboardButton("👑 Panel de Control", callback_data='owner_panel', api_kwargs={"style": "danger"})])
     try: await update.message.reply_photo(photo=START_IMAGE, caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
@@ -840,7 +838,7 @@ async def buyvip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     datos = obtener_usuario(user.id)
-    if not datos or datos[7] < 100: return await update.message.reply_text(f"❌ Necesitas 100 créditos. Tienes {datos[7] if datos else 0}.")
+    if not datos or datos[7] < 100: return await update.message.reply_text(f"❌ Necesitas 100 créditos.")
     quitar_creditos(user.id, 100); cambiar_vip(user.id, 1)
     await update.message.reply_text("👑 ¡Felicidades! Has comprado VIP por 1 día.")
 
@@ -857,7 +855,7 @@ async def setname_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     NOMBRE_BOT = " ".join(context.args); guardar_nombre(NOMBRE_BOT)
     await update.message.reply_text(f"✅ Nombre cambiado a: {NOMBRE_BOT}")
 
-# ============ COMANDOS DE BANEO ============
+# ============ BANEO Y OSINT ============
 async def ban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if not es_admin(user.id): return await update.message.reply_text("❌ Solo admins.")
@@ -876,7 +874,6 @@ async def unban_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else: await update.message.reply_text("❌ Error.")
     except: await update.message.reply_text("❌ ID inválido.")
 
-# ============ COMANDOS OSINT (IP, FAKE, INFO) ============
 async def ip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
@@ -919,25 +916,25 @@ async def info_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else: await update.message.reply_text("❌ Número inválido.")
     except Exception as e: await update.message.reply_text(f"❌ Error: {e}")
 
-# ============ COLA DE DESCARGAS ============
+# ============ DESCARGAS ============
 async def descargar_worker():
     while True:
         update, context, url, user = await cola_descargas.get()
         try: await ejecutar_descarga(update, context, url, user)
-        except Exception as e: print(f"Error worker descarga: {e}")
+        except Exception as e: print(f"Error worker: {e}")
         finally: cola_descargas.task_done()
 
 async def down_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not context.args: return await update.message.reply_text("❌ Uso: `.down <enlace>`")
-    if not shutil.which("yt-dlp") or not shutil.which("ffmpeg"): return await update.message.reply_text("❌ Faltan herramientas en el servidor.")
-    if cola_descargas.qsize() >= 3: return await update.message.reply_text("⏳ Servidor ocupado. Intenta luego.")
-    await update.message.reply_text("📥 Enlace en cola. Te avisaremos al terminar.")
+    if not shutil.which("yt-dlp") or not shutil.which("ffmpeg"): return await update.message.reply_text("❌ Faltan herramientas.")
+    if cola_descargas.qsize() >= 3: return await update.message.reply_text("⏳ Servidor ocupado.")
+    await update.message.reply_text("📥 Enlace en cola...")
     await cola_descargas.put((update, context, context.args[0], user))
 
 async def ejecutar_descarga(update, context, url, user):
-    msg = await update.message.reply_text("⏳ Procesando descarga...")
+    msg = await update.message.reply_text("⏳ Procesando...")
     timestamp = int(time.time()); archivo_salida = None
     try:
         archivo_salida = f"video_{user.id}_{timestamp}.mp4"
@@ -959,18 +956,17 @@ async def ejecutar_descarga(update, context, url, user):
             if os.path.exists(archivo_salida):
                 os.remove(archivo_salida); archivos_audio.pop(f"{user.id}_{timestamp}", None)
         else: await msg.edit_text("❌ No se pudo descargar.")
-    except subprocess.TimeoutExpired: await msg.edit_text("❌ Archivo muy grande o conexión lenta.")
+    except subprocess.TimeoutExpired: await msg.edit_text("❌ Archivo grande.")
     except Exception as e:
         await msg.edit_text(f"❌ Error: {e}")
         if archivo_salida and os.path.exists(archivo_salida): os.remove(archivo_salida)
 
-# ============ COMANDOS RESTAURADOS ============
+# ============ COMANDOS MISCELÁNEOS ============
 async def bin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not context.args: return await update.message.reply_text("❌ Uso: `.bin 411841...`")
-    bin_num = limpiar_numero(context.args[0])[:6]
-    info = consultar_bin(bin_num)
+    bin_num = limpiar_numero(context.args[0])[:6]; info = consultar_bin(bin_num)
     texto = f"<a href='tg://user?id={user.id}'>{user.first_name}</a>\n<code>.bin {bin_num}</code>\n⚡ <b>{NOMBRE_BOT} | BIN Lookup</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>BIN:</b> {bin_num}\n➤ <b>Info:</b> {info.get('scheme', 'N/A').upper() if info else 'N/A'} - {info.get('type', 'N/A').upper() if info else 'N/A'}\n➤ <b>Issuer:</b> {info.get('bank', 'N/A').upper() if info else 'N/A'}\n➤ <b>Country:</b> {info.get('country', 'N/A').upper() if info else 'N/A'} {info.get('emoji', '🏳️') if info else '🏳️'}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
     await update.message.reply_text(texto, parse_mode='HTML')
 
@@ -1013,7 +1009,7 @@ async def mislives_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     finally:
         if os.path.exists(archivo): os.remove(archivo)
 
-# ============ PANEL DE ADMINISTRACIÓN ============
+# ============ ADMIN ============
 async def owner_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query; await query.answer()
     if not es_admin(update.effective_user.id): return await query.answer("❌ No permisos.", show_alert=True)
@@ -1076,12 +1072,11 @@ async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except: fallos += 1
     await msg_espera.edit_text(f"✅ **Broadcast finalizado.**\n📬 Enviados: {exitos}\n❌ Fallidos: {fallos}")
 
-# ============ MANEJADOR DE BOTONES ============
+# ============ BOTONES ============
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query; await query.answer()
     user = query.from_user 
     
-    # --- SMS ---
     if query.data.startswith('sms_plat_'): await sms_platform_selected(update, context)
     elif query.data.startswith('sms_pais_'): await sms_country_selected(update, context)
     elif query.data == 'sms_back':
@@ -1101,7 +1096,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try: await query.message.delete()
         except: pass
     
-    # --- GEN ---
     elif query.data == 'btn_regen_dir':
         codigo = ultima_dir.get(user.id)
         if not codigo: return await query.message.reply_text("❌ Usa .dir primero.")
@@ -1114,80 +1108,102 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         info_bin = consultar_bin(limpiar_numero(partes[0])[:6])
         texto = f"<a href='tg://user?id={user.id}'>{user.first_name}</a>\n<code>.gen {datos['arg']}</code>\n⚡ <b>{NOMBRE_BOT} | CC Generator</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         for t in tarjetas: texto += f"<code>{t}</code>\n"
-        texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {limpiar_numero(partes[0])[:6]}\n➤ <b>Info:</b> {info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Issuer:</b> {info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Country:</b> {info_bin.get('country', 'N/A').upper() if info_bin else 'N/A'}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.3 ⛈"
+        texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {limpiar_numero(partes[0])[:6]}\n➤ <b>Info:</b> {info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Issuer:</b> {info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
         try: await query.message.edit_text(texto, reply_markup=query.message.reply_markup, parse_mode='HTML')
         except: await query.message.reply_text(texto, parse_mode='HTML')
             
     elif query.data.startswith('audio_'):
         key = query.data.replace('audio_', '')
         if key in archivos_audio and os.path.exists(archivos_audio[key]):
-            await query.answer("⏳ Extrayendo audio...")
+            await query.answer("⏳ Extrayendo...")
             archivo_audio = f"audio_{key}.mp3"
             try:
                 subprocess.run(["ffmpeg", "-i", archivos_audio[key], "-q:a", "0", "-map", "a", archivo_audio, "-y"], check=True, capture_output=True, timeout=60)
                 await query.message.reply_audio(audio=open(archivo_audio, 'rb'), caption="🎵 Audio extraído")
                 os.remove(archivo_audio)
-            except Exception as e: await query.message.reply_text(f"❌ Error audio: {e}")
+            except Exception as e: await query.message.reply_text(f"❌ Error: {e}")
         else: await query.answer("❌ Video expiró.", show_alert=True)
 
-    # --- ADMIN ---
     elif query.data == 'owner_panel': await owner_panel(update, context)
     elif query.data == 'admin_broadcast':
-        texto_instruccion = "📢 <b>ENVIAR MENSAJE GLOBAL</b>\n\nUsa el comando:\n\n<code>/broadcast Tu mensaje aquí</code>\n\n⚠️ <i>Se enviará a todos los usuarios.</i>"
+        texto_instruccion = "📢 <b>MENSAJE GLOBAL</b>\n\nUsa:\n\n<code>/broadcast Tu mensaje</code>\n\n⚠️ <i>Se enviará a todos.</i>"
         keyboard = [[InlineKeyboardButton("🔙 Volver", callback_data='owner_panel', api_kwargs={"style": "danger"})]]
         try: await query.message.edit_caption(caption=texto_instruccion, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
     elif query.data.startswith('admin_users_'): await admin_list_users(update, context)
     elif query.data.startswith('admin_setvip_') or query.data.startswith('admin_unvip_'): await admin_toggle_vip(update, context)
     
-    # --- MENÚS ---
     elif query.data == 'menu_gateways':
-        caption = f"🦾 <b>{NOMBRE_BOT} | Gateways</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 Active: 4 🟩\n🔘 Inactive: 0 ❌\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n☁️ Bot Version: 1.3 ⛈"
+        caption = f"🦾 <b>{NOMBRE_BOT} | Gateways</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 Active: 4 🟩\n🔘 Inactive: 0 ❌\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>"
         keyboard = [[InlineKeyboardButton("🔘 Auth", callback_data='gw_auth', api_kwargs={"style": "primary"}), InlineKeyboardButton("🔘 Charge", callback_data='gw_charge', api_kwargs={"style": "primary"})], [InlineKeyboardButton("🆓 Free Gate", callback_data='gw_free', api_kwargs={"style": "success"})], [InlineKeyboardButton("🚫 Back", callback_data='btn_back_main', api_kwargs={"style": "danger"})]]
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
-        
     elif query.data == 'gw_auth':
-        caption = f"🦾 <b>{NOMBRE_BOT} | Auth</b> 🦾 4/4\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 <b>Braintree</b> | ON ✅\n   ➤ <code>.check_braintree ...</code>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 <b>Stripe</b> | ON ✅\n   ➤ <code>.check_stripe ...</code>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 <b>Free Gate</b> | ON ✅\n   ➤ <code>.check_gratis ...</code>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 <b>Massive</b> | ON ✅\n   ➤ <code>/mass1 1234...</code>"
+        caption = f"🦾 <b>{NOMBRE_BOT} | Auth</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 <b>Braintree</b> | ON ✅\n   ➤ <code>.check_braintree ...</code>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 <b>Stripe</b> | ON ✅\n   ➤ <code>.check_stripe ...</code>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 <b>Free Gate</b> | ON ✅\n   ➤ <code>.check_gratis ...</code>"
         keyboard = [[InlineKeyboardButton("🚫 Back", callback_data='menu_gateways', api_kwargs={"style": "danger"})]]
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
-        
     elif query.data == 'gw_charge':
-        caption = f"🦾 <b>{NOMBRE_BOT} | Charge</b> 🦾 1/1\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 <b>Stripe $1</b> | ON ✅\n   ➤ <code>.check_stripe ...</code>"
+        caption = f"🦾 <b>{NOMBRE_BOT} | Charge</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 <b>Stripe $1</b> | ON ✅\n   ➤ <code>.check_stripe ...</code>"
         keyboard = [[InlineKeyboardButton("🚫 Back", callback_data='menu_gateways', api_kwargs={"style": "danger"})]]
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
-        
     elif query.data == 'gw_free':
-        caption = f"🦾 <b>{NOMBRE_BOT} | Free Gate</b> 🦾 1/1\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 <b>Luhn</b> | ON ✅\n   ➤ <code>.check_gratis ...</code>"
+        caption = f"🦾 <b>{NOMBRE_BOT} | Free Gate</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 <b>Luhn</b> | ON ✅\n   ➤ <code>.check_gratis ...</code>"
         keyboard = [[InlineKeyboardButton("🚫 Back", callback_data='menu_gateways', api_kwargs={"style": "danger"})]]
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
 
-    # --- TOOLS PÁGINA 1 ---
     elif query.data == 'menu_tools':
-        tools_text = f"⚙️ <b>{NOMBRE_BOT} | Tools (Pág 1)</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n1️⃣ `.gen` - Generar Tarjetas\n2️⃣ `.bin` - Consultar BIN\n3️⃣ `.me` - Ver tu Perfil\n4️⃣ `.check_gratis` - Validación Luhn\n5️⃣ `.mass1` - Verificador Masivo\n6️⃣ `.mislives` - Descargar LIVES\n7️⃣ `.daily` - Reclamar créditos\n8️⃣ `.buyvip` - Comprar VIP\n9️⃣ `.stealth` - Modo Incógnito\n🔟 `.dir` - Generar Dirección\n1️⃣1️⃣ `.down` - Descargar Video/Fotos\n1️⃣2️⃣ `.ip` - Info de IP\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Página 1 de 2</i>"
+        tools_text = (
+            f"⚙️ <b>{NOMBRE_BOT} | Tools (Pág 1)</b>\n"
+            "<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            "1️⃣ `/gen` - Generar Tarjetas\n"
+            "2️⃣ `/bin` - Consultar BIN\n"
+            "3️⃣ `/me` - Ver tu Perfil\n"
+            "4️⃣ `/check_gratis` - Validación Luhn\n"
+            "5️⃣ `/mass1` - Verificador Masivo\n"
+            "6️⃣ `/mislives` - Descargar LIVES\n"
+            "7️⃣ `/daily` - Reclamar créditos\n"
+            "8️⃣ `/buyvip` - Comprar VIP\n"
+            "9️⃣ `/stealth` - Modo Incógnito\n"
+            "🔟 `/dir` - Generar Dirección\n"
+            "1️⃣1️⃣ `/down` - Descargar Video/Fotos\n"
+            "1️⃣2️⃣ `/ip` - Info de IP\n"
+            "<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            "💡 <i>Página 1 de 2</i>"
+        )
         kb_tools = [[InlineKeyboardButton("Siguiente Pág ➡️", callback_data='menu_tools_2', api_kwargs={"style": "primary"})], [InlineKeyboardButton("🚫 Back", callback_data='btn_back_main', api_kwargs={"style": "danger"})]]
         try: await query.message.edit_caption(caption=tools_text, reply_markup=InlineKeyboardMarkup(kb_tools), parse_mode='HTML')
         except: pass
 
-    # --- TOOLS PÁGINA 2 ---
     elif query.data == 'menu_tools_2':
-        tools_text = f"⚙️ <b>{NOMBRE_BOT} | Tools (Pág 2)</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n1️⃣3️⃣ `.fake` - Identidad Falsa\n1️⃣4️⃣ `.info` - Info de Teléfono\n1️⃣5️⃣ `.myip` - Ver tu IP\n1️⃣6️⃣ `.risk` - Riesgo de IP\n1️⃣7️⃣ `.sms` - Número Virtual SMS\n1️⃣8️⃣ `.identity` - Identidad Completa\n1️⃣9️⃣ `.user` - Buscar Usuario en Redes\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Página 2 de 2</i>"
+        tools_text = (
+            f"⚙️ <b>{NOMBRE_BOT} | Tools (Pág 2)</b>\n"
+            "<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            "1️⃣3️⃣ `/fake` - Identidad Falsa\n"
+            "1️⃣4️⃣ `/info` - Info de Teléfono\n"
+            "1️⃣5️⃣ `/myip` - Ver tu IP\n"
+            "1️⃣6️⃣ `/risk` - Riesgo de IP\n"
+            "1️⃣7️⃣ `/sms` - Número Virtual SMS\n"
+            "1️⃣8️⃣ `/identity` - Identidad Completa\n"
+            "1️⃣9️⃣ `/user` - Buscar Usuario en Redes\n"
+            "2️⃣0️⃣ `/exif` - Metadatos de Foto\n"
+            "<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            "💡 <i>Página 2 de 2</i>"
+        )
         kb_tools = [[InlineKeyboardButton("⬅️ Anterior Pág", callback_data='menu_tools', api_kwargs={"style": "primary"})], [InlineKeyboardButton("🚫 Back", callback_data='btn_back_main', api_kwargs={"style": "danger"})]]
         try: await query.message.edit_caption(caption=tools_text, reply_markup=InlineKeyboardMarkup(kb_tools), parse_mode='HTML')
         except: pass
 
-    # --- PANEL PRINCIPAL ---
     elif query.data == 'btn_back_main':
-        caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 16\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
+        caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 20\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
         keyboard = [[InlineKeyboardButton("⚡ Gateways", callback_data='menu_gateways', api_kwargs={"style": "primary"}), InlineKeyboardButton("⚙️ Tools", callback_data='menu_tools', api_kwargs={"style": "primary"})], [InlineKeyboardButton("📈 Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"})]]
         if es_admin(user.id): keyboard.append([InlineKeyboardButton("👑 Panel de Control", callback_data='owner_panel', api_kwargs={"style": "danger"})])
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
         except: pass
 
-# ============ MANEJO DE TEXTO ============
+# ============ HANDLE TEXT ============
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = update.message.text
     if text.startswith('.'):
@@ -1202,8 +1218,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 cantidad = 10
                 if len(partes) >= 5 and partes[-1].isdigit():
                     cantidad = min(int(partes[-1]), 50); partes = partes[:-1]
-                arg = "|".join(partes)
-                ultimo_gen[update.effective_user.id] = {"arg": arg, "cantidad": cantidad}
+                ultimo_gen[update.effective_user.id] = {"arg": "|".join(partes), "cantidad": cantidad}
             await gen_cmd(update, context)
             
         elif cmd == 'me': await me_cmd(update, context)
@@ -1229,6 +1244,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'sms': await sms_menu_cmd(update, context)
         elif cmd == 'identity': await identity_cmd(update, context)
         elif cmd == 'user': await user_search_cmd(update, context)
+        elif cmd == 'exif': await exif_cmd(update, context)
 
 # ============ ARRANQUE ============
 async def post_init(application: Application) -> None:
@@ -1273,12 +1289,13 @@ def main():
     app.add_handler(CommandHandler("sms", sms_menu_cmd))
     app.add_handler(CommandHandler("identity", identity_cmd))
     app.add_handler(CommandHandler("user", user_search_cmd))
+    app.add_handler(CommandHandler("exif", exif_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 34.0 - Menú Paginado).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 35.0 - EXIF + Ignorant Multi-Red).")
     try:
         app.run_polling()
     except Exception as e:
