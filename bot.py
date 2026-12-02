@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 39.0 - SMS Reactivable + Amazon Cookie Gen (Phone Only)
+Versión 39.1 - Fix Amz Cookie Driver + Menú Tools Paginado
 """
 
 import re
@@ -486,7 +486,6 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
             f"⚠️ <i>Solo se enviarán SMS nuevos.</i>"
         )
         
-        # Codificamos el país para que no rompa el botón si tiene espacios
         pais_encoded = pais.replace(' ', '_')
         kb = [[InlineKeyboardButton("🔄 Reactivar Número", callback_data=f"reactivar_{numero_elegido}_{plataforma}_{pais_encoded}")]]
         
@@ -583,7 +582,7 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     estado = fake.state_abbr()
     zip_code = fake.zipcode()
 
-    texto_datos = "" # Inicializamos
+    texto_datos = ""
 
     try:
         # 1. BUSCAR NÚMERO TEMPORAL (USA)
@@ -634,7 +633,8 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         options.add_argument('--disable-gpu')
         
         await msg.edit_text("⏳ Abriendo navegador y navegando a Amazon...")
-                # Detectar la ruta correcta de Chromium en Render
+        
+        # Detectar la ruta correcta de Chromium en Render
         posibles_rutas = ["/usr/bin/chromium", "/usr/bin/chromium-browser"]
         ruta_chrome = None
         for ruta in posibles_rutas:
@@ -643,11 +643,14 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 break
         
         if not ruta_chrome:
-            driver.quit()
             return await msg.edit_text(f"{texto_datos}\n❌ <b>No se encontró Chromium en el servidor.</b>\nVerifica que el Dockerfile esté instalando chromium.", parse_mode='HTML')
 
-        # Iniciar Chrome con la ruta correcta
-        driver = uc.Chrome(options=options, browser_executable_path=ruta_chrome)
+        # Iniciar Chrome con la ruta correcta (con manejo de errores)
+        driver = None
+        try:
+            driver = uc.Chrome(options=options, browser_executable_path=ruta_chrome)
+        except Exception as e:
+            return await msg.edit_text(f"{texto_datos}\n❌ <b>Error al iniciar el navegador:</b> {e}", parse_mode='HTML')
         
         # Ir a la página de registro de Amazon US
         driver.get("https://www.amazon.com/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=usflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
@@ -740,6 +743,11 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await msg.edit_text(f"{texto_datos}\n❌ <b>Error al ingresar el OTP o Amazon pidió Captcha final:</b> {e}", parse_mode='HTML')
 
     except Exception as e:
+        # Si hay un error general, nos aseguramos de cerrar el driver si llegó a crearse
+        if 'driver' in locals() and driver is not None:
+            try: driver.quit()
+            except: pass
+            
         if texto_datos:
             await msg.edit_text(f"❌ Error crítico: {e}\n\n{texto_datos}", parse_mode='HTML')
         else:
@@ -1265,12 +1273,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     # --- LÓGICA DE REACTIVAR SMS ---
     if query.data.startswith('reactivar_'):
-        # Formato: reactivar_NUMERO_PLATAFORMA_PAIS_ENCODED
         partes = query.data.split('_')
         if len(partes) >= 4:
             numero = partes[1]
             plataforma = partes[2]
-            pais = partes[3].replace('_', ' ') # Decodificamos el país
+            pais = partes[3].replace('_', ' ') 
             
             sesion = sesiones_sms.get(user.id)
             if sesion and sesion.get("task") and not sesion["task"].done():
@@ -1519,7 +1526,7 @@ def main():
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 39.0 - Amazon Phone Only).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 39.1 - Fix Amz Cookie).")
     try:
         app.run_polling()
     except Exception as e:
