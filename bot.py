@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 36.0 - Amazon Cookie Gen + EXIF + Ignorant Multi-Red
+Versión 37.0 - SMS Reactivable + Amazon Cookie Gen + EXIF
 """
 
 import re
@@ -37,7 +37,6 @@ try:
     IGNORANT_DISPONIBLE = True
 except ImportError:
     IGNORANT_DISPONIBLE = False
-    print("⚠️ 'ignorant' no instalada. Verificación de redes desactivada.")
 
 try:
     from PIL import Image
@@ -45,7 +44,6 @@ try:
     PIL_DISPONIBLE = True
 except ImportError:
     PIL_DISPONIBLE = False
-    print("⚠️ 'Pillow' no instalada. El comando .exif no funcionará.")
 
 # ============ CONFIGURACIÓN ============
 TOKEN = os.environ.get("TELEGRAM_TOKEN")
@@ -484,10 +482,14 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
             f"➤ <b>Plataforma:</b> {plataforma}\n➤ <b>País:</b> {pais}\n"
             f"➤ <b>Número:</b> <code>{numero_elegido}</code>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ Úsalo en <b>{plataforma}</b>.\n"
-            f"➤ <b>El bot está escuchando...</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>El bot está escuchando (5 min)...</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"⚠️ <i>Solo se enviarán SMS nuevos.</i>"
         )
-        await query.edit_message_text(texto, parse_mode='HTML')
+        
+        # Agregamos el botón para reactivar
+        kb = [[InlineKeyboardButton("🔄 Reactivar Número", callback_data=f"reactivar_{numero_elegido}_{plataforma}_{pais}")]]
+        
+        await query.edit_message_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
 
         task = asyncio.create_task(escuchar_sms(update, context, numero_elegido, plataforma, pais, tiempo_inicio, user.id))
         sesiones_sms[user.id] = {"pais": pais, "numero": numero_elegido, "task": task, "chat_id": update.effective_chat.id}
@@ -548,8 +550,17 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
         except Exception as e: print(f"Error escucha SMS: {e}")
         await asyncio.sleep(8)
 
+    # Al terminar (por tiempo), enviamos el mensaje de tiempo agotado con el botón de reactivar
     if sesiones_sms.get(user_id, {}).get("numero") == numero:
-        try: await context.bot.send_message(chat_id=chat_id, text=f"⏳ <b>Tiempo agotado</b>\nNo llegaron SMS en 5 min.", parse_mode='HTML')
+        try:
+            # Volvemos a poner el botón de reactivar en el mensaje de tiempo agotado
+            kb = [[InlineKeyboardButton("🔄 Reactivar Número", callback_data=f"reactivar_{numero}_{plataforma}_{pais}")]]
+            await context.bot.send_message(
+                chat_id=chat_id, 
+                text=f"⏳ <b>Tiempo de escucha agotado</b>\nNo llegaron SMS en 5 min para <code>{numero}</code>.\n\nPuedes pulsar el botón para escuchar otros 5 minutos.", 
+                reply_markup=InlineKeyboardMarkup(kb),
+                parse_mode='HTML'
+            )
         except: pass
 
 # ============ CREADOR DE CUENTAS / COOKIES AMAZON ============
@@ -557,8 +568,9 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
+    if not SMS_DISPONIBLE: return await update.message.reply_text("❌ El servicio de SMS no está disponible.")
     
-    msg = await update.message.reply_text("⏳ Iniciando navegador invisible para Amazon... (Esto puede tardar 1-2 min y consumir mucha RAM).")
+    msg = await update.message.reply_text("⏳ Iniciando navegador y buscando número de USA/Canadá... (Esto puede tardar 2-3 min).")
 
     from faker import Faker
     fake = Faker('en_US')
@@ -571,18 +583,43 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ciudad = fake.city()
     estado = fake.state_abbr()
     zip_code = fake.zipcode()
-    
-    texto_datos = (
-        f"📦 <b>Datos Generados (USA)</b>\n"
-        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-        f"➤ <b>Nombre:</b> {nombre} {apellido}\n"
-        f"➤ <b>Email:</b> <code>{email}</code>\n"
-        f"➤ <b>Pass:</b> <code>{password}</code>\n"
-        f"➤ <b>Dirección:</b> {calle}, {ciudad}, {estado} {zip_code}\n"
-        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-    )
 
     try:
+        # 1. BUSCAR NÚMERO TEMPORAL (USA o Canadá)
+        client = TempNumberClient()
+        loop = asyncio.get_running_loop()
+        pais_num = "United States"
+        
+        def fetch_num():
+            try:
+                nums = client.get_numbers(country_name=pais_num) or []
+                for item in nums:
+                    num = _extraer_numero(item)
+                    if num and not numero_ya_usado(num):
+                        return num
+                return None
+            except: return None
+            
+        numero_amazon = await loop.run_in_executor(None, fetch_num)
+        
+        if not numero_amazon:
+            return await msg.edit_text("❌ No hay números disponibles en TempNumber para USA. Intenta más tarde.")
+            
+        guardar_numero_usado(numero_amazon)
+        tiempo_inicio = time.time()
+
+        texto_datos = (
+            f"📦 <b>Datos Generados</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Nombre:</b> {nombre} {apellido}\n"
+            f"➤ <b>Email:</b> <code>{email}</code>\n"
+            f"➤ <b>Pass:</b> <code>{password}</code>\n"
+            f"➤ <b>Número:</b> <code>{numero_amazon}</code>\n"
+            f"➤ <b>Dirección:</b> {calle}, {ciudad}, {estado} {zip_code}\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        )
+
+        # 2. INICIAR SELENIUM
         import undetected_chromedriver as uc
         from selenium.webdriver.common.by import By
         from selenium.webdriver.support.ui import WebDriverWait
@@ -595,47 +632,84 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         options.add_argument('--disable-dev-shm-usage')
         options.add_argument('--disable-gpu')
         
-        # En Render, a veces se necesita especificar la ruta de Chrome si no está en el PATH estándar:
-        # options.binary_location = "/usr/bin/chromium"
-
-        await msg.edit_text("⏳ Abriendo navegador...")
+        await msg.edit_text("⏳ Abriendo navegador y navegando a Amazon...")
         driver = uc.Chrome(options=options)
         
-        await msg.edit_text("⏳ Navegando a Amazon.com...")
         driver.get("https://www.amazon.com/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=usflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
         
         wait = WebDriverWait(driver, 15)
         
-        if "Sorry, we just need to make sure" in driver.page_source or "api-services-support@amazon.com" in driver.page_source:
+        if "Sorry, we just need to make sure" in driver.page_source:
             driver.quit()
-            return await msg.edit_text(
-                f"{texto_datos}\n"
-                f"❌ <b>Amazon bloqueó la IP de Render (Anti-Bot).</b>\n"
-                f"💡 Usa estos datos para registrarte manualmente en tu PC.", 
-                parse_mode='HTML'
-            )
+            return await msg.edit_text(f"{texto_datos}\n❌ <b>Amazon bloqueó la IP de Render (Anti-Bot).</b>", parse_mode='HTML')
 
-        await msg.edit_text("⏳ Llenando formulario...")
+        await msg.edit_text("⏳ Llenando formulario de registro...")
         
-        campo_nombre = wait.until(EC.presence_of_element_located((By.ID, "ap_customer_name")))
-        campo_nombre.send_keys(f"{nombre} {apellido}")
+        # Llenar Nombre
+        wait.until(EC.presence_of_element_located((By.ID, "ap_customer_name"))).send_keys(f"{nombre} {apellido}")
         
-        campo_email = driver.find_element(By.ID, "ap_email")
-        campo_email.send_keys(email)
+        # Llenar Email
+        driver.find_element(By.ID, "ap_email").send_keys(email)
         
-        campo_pass = driver.find_element(By.ID, "ap_password")
-        campo_pass.send_keys(password)
+        # Llenar Passwords
+        driver.find_element(By.ID, "ap_password").send_keys(password)
+        driver.find_element(By.ID, "ap_password_check").send_keys(password)
         
-        campo_pass_check = driver.find_element(By.ID, "ap_password_check")
-        campo_pass_check.send_keys(password)
+        # Click en Continuar
+        driver.find_element(By.ID, "continue").click()
         
-        boton = driver.find_element(By.ID, "continue")
-        boton.click()
-        
-        await msg.edit_text("⏳ Enviando formulario y esperando respuesta...")
+        await msg.edit_text("⏳ Esperando pantalla de verificación de teléfono...")
         time.sleep(5)
         
-        if "Verify email address" in driver.page_source or "Enter OTP" in driver.page_source or "verify" in driver.current_url.lower():
+        # 3. PANTALLA DE TELÉFONO
+        try:
+            campo_telefono = wait.until(EC.presence_of_element_located((By.ID, "ap_phone_number")))
+            campo_telefono.send_keys(numero_amazon)
+            driver.find_element(By.ID, "continue").click()
+            await msg.edit_text("⏳ Número enviado. Esperando que llegue el SMS de Amazon a TempNumber...")
+        except:
+            if "Verify email address" in driver.page_source or "Enter OTP" in driver.page_source:
+                await msg.edit_text("⚠️ Amazon pidió verificar el email falso primero. No podemos continuar automáticamente.")
+                driver.quit()
+                return
+            else:
+                await msg.edit_text("⚠️ No se encontró el campo de teléfono.")
+                driver.quit()
+                return
+
+        # 4. ESPERAR EL SMS CON EL OTP
+        otp_code = None
+        intentos_sms = 0
+        while intentos_sms < 12:
+            try:
+                def check_sms():
+                    msgs = client.get_messages(numero_amazon) or []
+                    for m in msgs:
+                        cuerpo = str(m.get("Messagebody", ""))
+                        if "amazon" in str(m.get("FromNumber", "")).lower() or "amazon" in cuerpo.lower():
+                            match = re.search(r'\b(\d{4,6})\b', cuerpo)
+                            if match: return match.group(1)
+                    return None
+                
+                otp_code = await loop.run_in_executor(None, check_sms)
+                if otp_code: break
+            except: pass
+            await asyncio.sleep(10)
+            intentos_sms += 1
+            
+        if not otp_code:
+            driver.quit()
+            return await msg.edit_text(f"{texto_datos}\n❌ <b>No llegó el SMS de Amazon a tiempo.</b>", parse_mode='HTML')
+
+        # 5. INGRESAR EL OTP EN AMAZON
+        await msg.edit_text(f"⏳ ¡SMS recibido! (OTP: {otp_code}). Ingresándolo en Amazon...")
+        try:
+            campo_otp = wait.until(EC.presence_of_element_located((By.ID, "auth-mfa-otpcode")))
+            campo_otp.send_keys(otp_code)
+            driver.find_element(By.ID, "auth-signin-button").click()
+            time.sleep(5)
+            
+            # Extraer Cookies
             cookies = driver.get_cookies()
             cookie_string = "; ".join([f"{c['name']}={c['value']}" for c in cookies])
             driver.quit()
@@ -644,20 +718,14 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             
             await msg.edit_text(
                 f"{texto_datos}\n"
-                f"✅ <b>¡PASO 1 COMPLETADO!</b>\n"
-                f"Amazon pidió verificación. Cookies de sesión:\n\n"
-                f"<code>{cookie_mostrar}</code>\n\n"
-                f"⚠️ <i>Nota: Para activar la cuenta, verifica el OTP en el email (que es falso). Pero ya tienes la cookie.</i>",
+                f"✅ <b>¡CUENTA CREADA Y VERIFICADA!</b>\n"
+                f"Amazon aceptó el OTP. Aquí tienes las cookies:\n\n"
+                f"<code>{cookie_mostrar}</code>",
                 parse_mode='HTML'
             )
-        else:
+        except Exception as e:
             driver.quit()
-            await msg.edit_text(
-                f"{texto_datos}\n"
-                f"❌ <b>No se pudo crear la cuenta.</b>\n"
-                f"Amazon bloqueó el formulario o pidió un Captcha. Usa los datos de arriba manual.",
-                parse_mode='HTML'
-            )
+            await msg.edit_text(f"{texto_datos}\n❌ <b>Error al ingresar el OTP o Amazon pidió Captcha final:</b> {e}", parse_mode='HTML')
 
     except Exception as e:
         await msg.edit_text(f"❌ Error crítico en el navegador: {e}\n\n{texto_datos}", parse_mode='HTML')
@@ -905,7 +973,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmds_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
-    caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 20\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
+    caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 21\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
     keyboard = [
         [InlineKeyboardButton("⚡ Gateways", callback_data='menu_gateways', api_kwargs={"style": "primary"}), InlineKeyboardButton("⚙️ Tools", callback_data='menu_tools', api_kwargs={"style": "primary"})], 
         [InlineKeyboardButton("📰 References ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"}), InlineKeyboardButton("🆓 Free Group ↗", url="https://t.me/tu_grupo", api_kwargs={"style": "success"})], 
@@ -1180,6 +1248,42 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query; await query.answer()
     user = query.from_user 
     
+    # --- LÓGICA DE REACTIVAR SMS ---
+    if query.data.startswith('reactivar_'):
+        # Formato: reactivar_NUMERO_PLATAFORMA_PAIS
+        partes = query.data.split('_')
+        if len(partes) >= 4:
+            numero = partes[1]
+            plataforma = partes[2]
+            pais = partes[3].replace('_', ' ') # Por si el país tiene espacios (ej: United_States)
+            
+            # Verificar si ya hay una tarea activa
+            sesion = sesiones_sms.get(user.id)
+            if sesion and sesion.get("task") and not sesion["task"].done():
+                return await query.answer("⏳ Ya está activo.", show_alert=True)
+                
+            await query.answer("🔄 Reactivando escucha por 5 min...", show_alert=True)
+            
+            tiempo_inicio = time.time()
+            texto = (
+                f"📱 <b>{NOMBRE_BOT} | Escucha Reactivada</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"➤ <b>Plataforma:</b> {plataforma}\n➤ <b>País:</b> {pais}\n"
+                f"➤ <b>Número:</b> <code>{numero}</code>\n"
+                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"➤ <b>El bot está escuchando de nuevo (5 min)...</b>\n"
+            )
+            kb = [[InlineKeyboardButton("🔄 Reactivar de Nuevo", callback_data=f"reactivar_{numero}_{plataforma}_{pais}")]]
+            try:
+                await query.edit_message_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
+            except:
+                await query.message.reply_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
+
+            task = asyncio.create_task(escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio, user.id))
+            sesiones_sms[user.id] = {"pais": pais, "numero": numero, "task": task, "chat_id": update.effective_chat.id}
+            task.add_done_callback(lambda _t, uid=user.id: sesiones_sms.pop(uid, None))
+            return
+
+    # --- RESTO DE BOTONES ---
     if query.data.startswith('sms_plat_'): await sms_platform_selected(update, context)
     elif query.data.startswith('sms_pais_'): await sms_country_selected(update, context)
     elif query.data == 'sms_back':
@@ -1401,7 +1505,7 @@ def main():
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 36.0 - Amazon Cookie Gen).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 37.0 - SMS Reactivable).")
     try:
         app.run_polling()
     except Exception as e:
