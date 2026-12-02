@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 39.2 - Fix Amz Cookie (Usa chromedriver del sistema)
+Versión 39.3 - Fix Amz Cookie (chromedriver robusto + driver=None)
 """
 
 import re
@@ -563,6 +563,36 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
         except: pass
 
 # ============ CREADOR DE CUENTAS / COOKIES AMAZON ============
+def cerrar_driver(driver):
+    """Cierra el driver de Selenium de forma segura."""
+    try:
+        if driver is not None:
+            driver.quit()
+    except Exception:
+        pass
+
+
+def buscar_chromedriver():
+    """Busca el binario de chromedriver en rutas típicas."""
+    # 1) PATH
+    ruta = shutil.which("chromedriver")
+    if ruta: return ruta
+    # 2) Rutas comunes Debian/Ubuntu
+    for p in ("/usr/bin/chromedriver", "/usr/local/bin/chromedriver", "/usr/lib/chromium/chromedriver"):
+        if os.path.exists(p): return p
+    return None
+
+
+def buscar_chromium():
+    """Busca el binario del navegador Chromium."""
+    for nombre in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
+        ruta = shutil.which(nombre)
+        if ruta: return ruta
+    for p in ("/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"):
+        if os.path.exists(p): return p
+    return None
+
+
 async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
@@ -583,6 +613,7 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     zip_code = fake.zipcode()
 
     texto_datos = ""
+    driver = None  # 👈 IMPORTANTE: inicializar antes del try
 
     try:
         # 1. BUSCAR NÚMERO TEMPORAL (USA)
@@ -631,24 +662,37 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         options.add_argument('--no-sandbox')
         options.add_argument('--disable-dev-shm-usage')
         options.add_argument('--disable-gpu')
+        options.add_argument('--window-size=1280,800')
         
         await msg.edit_text("⏳ Abriendo navegador y navegando a Amazon...")
-        
-        # MEJORA: Usar el chromedriver del sistema en lugar de buscar la ruta de Chromium
-        chromedriver_path = shutil.which("chromedriver")
-        if not chromedriver_path:
-            # Si no lo encuentra en el PATH, intentamos con la ruta típica de Debian
-            if os.path.exists("/usr/bin/chromedriver"):
-                chromedriver_path = "/usr/bin/chromedriver"
-            else:
-                return await msg.edit_text(f"{texto_datos}\n❌ <b>No se encontró chromedriver en el servidor.</b>\nVerifica que el Dockerfile esté instalando chromium-driver.", parse_mode='HTML')
 
-        # Iniciar Chrome con el chromedriver encontrado
-        driver = None
+        # Detectar binarios
+        chromedriver_path = buscar_chromedriver()
+        chromium_path = buscar_chromium()
+
+        if not chromedriver_path:
+            return await msg.edit_text(
+                f"{texto_datos}\n❌ <b>No se encontró chromedriver en el servidor.</b>\n"
+                f"Necesitas un Dockerfile que instale <code>chromium</code> y <code>chromium-driver</code>.",
+                parse_mode='HTML'
+            )
+
+        if chromium_path:
+            options.binary_location = chromium_path
+
+        # Iniciar Chrome de forma controlada
         try:
-            driver = uc.Chrome(options=options, driver_executable_path=chromedriver_path)
+            driver = uc.Chrome(
+                options=options,
+                driver_executable_path=chromedriver_path,
+                browser_executable_path=chromium_path if chromium_path else None
+            )
         except Exception as e:
-            return await msg.edit_text(f"{texto_datos}\n❌ <b>Error al iniciar el navegador:</b> {e}", parse_mode='HTML')
+            cerrar_driver(driver)
+            return await msg.edit_text(
+                f"{texto_datos}\n❌ <b>Error al iniciar el navegador:</b> {e}",
+                parse_mode='HTML'
+            )
         
         # Ir a la página de registro de Amazon US
         driver.get("https://www.amazon.com/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=usflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
@@ -656,8 +700,11 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         wait = WebDriverWait(driver, 15)
         
         if "Sorry, we just need to make sure" in driver.page_source:
-            driver.quit()
-            return await msg.edit_text(f"{texto_datos}\n❌ <b>Amazon bloqueó la IP de Render (Anti-Bot).</b>", parse_mode='HTML')
+            cerrar_driver(driver)
+            return await msg.edit_text(
+                f"{texto_datos}\n❌ <b>Amazon bloqueó la IP de Render (Anti-Bot).</b>",
+                parse_mode='HTML'
+            )
 
         await msg.edit_text("⏳ Llenando formulario de registro (usando teléfono)...")
         
@@ -669,7 +716,6 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             campo_telefono = driver.find_element(By.ID, "ap_phone_number")
             campo_telefono.send_keys(num_amazon_limpio)
         except:
-            # Si Amazon no muestra el campo de teléfono directamente, puede que pida cambiar a modo teléfono
             try:
                 link_telefono = driver.find_element(By.ID, "auth-show-password")
                 link_telefono.click()
@@ -677,8 +723,11 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 campo_telefono = driver.find_element(By.ID, "ap_phone_number")
                 campo_telefono.send_keys(num_amazon_limpio)
             except:
-                driver.quit()
-                return await msg.edit_text(f"{texto_datos}\n❌ <b>Amazon no permite registrarse solo con teléfono directamente en esta página.</b>\nIntenta de nuevo más tarde.", parse_mode='HTML')
+                cerrar_driver(driver)
+                return await msg.edit_text(
+                    f"{texto_datos}\n❌ <b>Amazon no permite registrarse solo con teléfono directamente en esta página.</b>\nIntenta de nuevo más tarde.",
+                    parse_mode='HTML'
+                )
 
         # Llenar Passwords
         driver.find_element(By.ID, "ap_password").send_keys(password)
@@ -711,8 +760,11 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             intentos_sms += 1
             
         if not otp_code:
-            driver.quit()
-            return await msg.edit_text(f"{texto_datos}\n❌ <b>No llegó el SMS de Amazon a tiempo.</b>", parse_mode='HTML')
+            cerrar_driver(driver)
+            return await msg.edit_text(
+                f"{texto_datos}\n❌ <b>No llegó el SMS de Amazon a tiempo.</b>",
+                parse_mode='HTML'
+            )
 
         # 4. INGRESAR EL OTP EN AMAZON
         await msg.edit_text(f"⏳ ¡SMS recibido! (OTP: {otp_code}). Ingresándolo en Amazon...")
@@ -725,7 +777,7 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # Extraer Cookies
             cookies = driver.get_cookies()
             cookie_string = "; ".join([f"{c['name']}={c['value']}" for c in cookies])
-            driver.quit()
+            cerrar_driver(driver)
             
             cookie_mostrar = cookie_string[:3800] + "..." if len(cookie_string) > 3800 else cookie_string
             
@@ -737,19 +789,22 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 parse_mode='HTML'
             )
         except Exception as e:
-            driver.quit()
-            await msg.edit_text(f"{texto_datos}\n❌ <b>Error al ingresar el OTP o Amazon pidió Captcha final:</b> {e}", parse_mode='HTML')
+            cerrar_driver(driver)
+            await msg.edit_text(
+                f"{texto_datos}\n❌ <b>Error al ingresar el OTP o Amazon pidió Captcha final:</b> {e}",
+                parse_mode='HTML'
+            )
 
     except Exception as e:
-        # Si hay un error general, nos aseguramos de cerrar el driver si llegó a crearse
-        if 'driver' in locals() and driver is not None:
-            try: driver.quit()
-            except: pass
-            
-        if texto_datos:
-            await msg.edit_text(f"❌ Error crítico: {e}\n\n{texto_datos}", parse_mode='HTML')
-        else:
-            await msg.edit_text(f"❌ Error crítico: {e}", parse_mode='HTML')
+        # Aseguramos cierre del driver si existe
+        cerrar_driver(driver)
+        try:
+            if texto_datos:
+                await msg.edit_text(f"❌ Error crítico: {e}\n\n{texto_datos}", parse_mode='HTML')
+            else:
+                await msg.edit_text(f"❌ Error crítico: {e}", parse_mode='HTML')
+        except Exception:
+            pass
 
 # ============ EXTRACTOR EXIF ============
 async def exif_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1524,7 +1579,7 @@ def main():
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 39.1 - Fix Amz Cookie).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 39.3 - Fix Amz Cookie).")
     try:
         app.run_polling()
     except Exception as e:
