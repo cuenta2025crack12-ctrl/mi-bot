@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 37.0 - SMS Reactivable + Amazon Cookie Gen + EXIF
+Versión 38.0 - SMS Reactivable + Amazon Cookie Gen (Corregido)
 """
 
 import re
@@ -486,8 +486,9 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
             f"⚠️ <i>Solo se enviarán SMS nuevos.</i>"
         )
         
-        # Agregamos el botón para reactivar
-        kb = [[InlineKeyboardButton("🔄 Reactivar Número", callback_data=f"reactivar_{numero_elegido}_{plataforma}_{pais}")]]
+        # Codificamos el país para que no rompa el botón si tiene espacios
+        pais_encoded = pais.replace(' ', '_')
+        kb = [[InlineKeyboardButton("🔄 Reactivar Número", callback_data=f"reactivar_{numero_elegido}_{plataforma}_{pais_encoded}")]]
         
         await query.edit_message_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
 
@@ -550,11 +551,10 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
         except Exception as e: print(f"Error escucha SMS: {e}")
         await asyncio.sleep(8)
 
-    # Al terminar (por tiempo), enviamos el mensaje de tiempo agotado con el botón de reactivar
     if sesiones_sms.get(user_id, {}).get("numero") == numero:
         try:
-            # Volvemos a poner el botón de reactivar en el mensaje de tiempo agotado
-            kb = [[InlineKeyboardButton("🔄 Reactivar Número", callback_data=f"reactivar_{numero}_{plataforma}_{pais}")]]
+            pais_encoded = pais.replace(' ', '_')
+            kb = [[InlineKeyboardButton("🔄 Reactivar Número", callback_data=f"reactivar_{numero}_{plataforma}_{pais_encoded}")]]
             await context.bot.send_message(
                 chat_id=chat_id, 
                 text=f"⏳ <b>Tiempo de escucha agotado</b>\nNo llegaron SMS en 5 min para <code>{numero}</code>.\n\nPuedes pulsar el botón para escuchar otros 5 minutos.", 
@@ -583,6 +583,8 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ciudad = fake.city()
     estado = fake.state_abbr()
     zip_code = fake.zipcode()
+
+    texto_datos = "" # Inicializamos para evitar error si falla antes de generarlo
 
     try:
         # 1. BUSCAR NÚMERO TEMPORAL (USA o Canadá)
@@ -624,7 +626,6 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         from selenium.webdriver.common.by import By
         from selenium.webdriver.support.ui import WebDriverWait
         from selenium.webdriver.support import expected_conditions as EC
-        import time
 
         options = uc.ChromeOptions()
         options.add_argument('--headless=new')
@@ -645,17 +646,10 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         await msg.edit_text("⏳ Llenando formulario de registro...")
         
-        # Llenar Nombre
         wait.until(EC.presence_of_element_located((By.ID, "ap_customer_name"))).send_keys(f"{nombre} {apellido}")
-        
-        # Llenar Email
         driver.find_element(By.ID, "ap_email").send_keys(email)
-        
-        # Llenar Passwords
         driver.find_element(By.ID, "ap_password").send_keys(password)
         driver.find_element(By.ID, "ap_password_check").send_keys(password)
-        
-        # Click en Continuar
         driver.find_element(By.ID, "continue").click()
         
         await msg.edit_text("⏳ Esperando pantalla de verificación de teléfono...")
@@ -728,7 +722,10 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await msg.edit_text(f"{texto_datos}\n❌ <b>Error al ingresar el OTP o Amazon pidió Captcha final:</b> {e}", parse_mode='HTML')
 
     except Exception as e:
-        await msg.edit_text(f"❌ Error crítico en el navegador: {e}\n\n{texto_datos}", parse_mode='HTML')
+        if texto_datos:
+            await msg.edit_text(f"❌ Error crítico: {e}\n\n{texto_datos}", parse_mode='HTML')
+        else:
+            await msg.edit_text(f"❌ Error crítico: {e}", parse_mode='HTML')
 
 # ============ EXTRACTOR EXIF ============
 async def exif_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1250,14 +1247,13 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     # --- LÓGICA DE REACTIVAR SMS ---
     if query.data.startswith('reactivar_'):
-        # Formato: reactivar_NUMERO_PLATAFORMA_PAIS
+        # Formato: reactivar_NUMERO_PLATAFORMA_PAIS_ENCODED
         partes = query.data.split('_')
         if len(partes) >= 4:
             numero = partes[1]
             plataforma = partes[2]
-            pais = partes[3].replace('_', ' ') # Por si el país tiene espacios (ej: United_States)
+            pais = partes[3].replace('_', ' ') # Decodificamos el país
             
-            # Verificar si ya hay una tarea activa
             sesion = sesiones_sms.get(user.id)
             if sesion and sesion.get("task") and not sesion["task"].done():
                 return await query.answer("⏳ Ya está activo.", show_alert=True)
@@ -1272,7 +1268,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
                 f"➤ <b>El bot está escuchando de nuevo (5 min)...</b>\n"
             )
-            kb = [[InlineKeyboardButton("🔄 Reactivar de Nuevo", callback_data=f"reactivar_{numero}_{plataforma}_{pais}")]]
+            kb = [[InlineKeyboardButton("🔄 Reactivar de Nuevo", callback_data=f"reactivar_{numero}_{plataforma}_{partes[3]}")]]
             try:
                 await query.edit_message_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
             except:
@@ -1505,7 +1501,7 @@ def main():
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 37.0 - SMS Reactivable).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 38.0 - SMS Reactivable).")
     try:
         app.run_polling()
     except Exception as e:
