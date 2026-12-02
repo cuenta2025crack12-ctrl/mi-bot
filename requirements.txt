@@ -8,5 +8,8 @@ curl_cffi>=0.5.10
 phonenumbers>=8.13.26
 tempnumber
 httpx>=0.25.2
+selenium
+undetected-chromedriver
+webdriver-manager
 ignorant
 Pillow
