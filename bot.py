@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 39.1 - Fix Amz Cookie Driver + Menú Tools Paginado
+Versión 39.2 - Fix Amz Cookie (Usa chromedriver del sistema)
 """
 
 import re
@@ -634,26 +634,19 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         await msg.edit_text("⏳ Abriendo navegador y navegando a Amazon...")
         
-        # Detectar la ruta correcta de Chromium en Render
-posibles_rutas = [
-    "/usr/bin/chromium", 
-    "/usr/bin/chromium-browser", 
-    "/usr/lib/chromium/chromium",
-    "/usr/bin/chromium.shell"
-]
-        ruta_chrome = None
-        for ruta in posibles_rutas:
-            if os.path.exists(ruta):
-                ruta_chrome = ruta
-                break
-        
-        if not ruta_chrome:
-            return await msg.edit_text(f"{texto_datos}\n❌ <b>No se encontró Chromium en el servidor.</b>\nVerifica que el Dockerfile esté instalando chromium.", parse_mode='HTML')
+        # MEJORA: Usar el chromedriver del sistema en lugar de buscar la ruta de Chromium
+        chromedriver_path = shutil.which("chromedriver")
+        if not chromedriver_path:
+            # Si no lo encuentra en el PATH, intentamos con la ruta típica de Debian
+            if os.path.exists("/usr/bin/chromedriver"):
+                chromedriver_path = "/usr/bin/chromedriver"
+            else:
+                return await msg.edit_text(f"{texto_datos}\n❌ <b>No se encontró chromedriver en el servidor.</b>\nVerifica que el Dockerfile esté instalando chromium-driver.", parse_mode='HTML')
 
-        # Iniciar Chrome con la ruta correcta (con manejo de errores)
+        # Iniciar Chrome con el chromedriver encontrado
         driver = None
         try:
-            driver = uc.Chrome(options=options, browser_executable_path=ruta_chrome)
+            driver = uc.Chrome(options=options, driver_executable_path=chromedriver_path)
         except Exception as e:
             return await msg.edit_text(f"{texto_datos}\n❌ <b>Error al iniciar el navegador:</b> {e}", parse_mode='HTML')
         
