@@ -13,3 +13,4 @@ undetected-chromedriver
 webdriver-manager
 ignorant
 Pillow
+setuptools
