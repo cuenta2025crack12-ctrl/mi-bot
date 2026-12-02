@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 38.0 - SMS Reactivable + Amazon Cookie Gen (Corregido)
+Versión 39.0 - SMS Reactivable + Amazon Cookie Gen (Phone Only)
 """
 
 import re
@@ -570,24 +570,23 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
     if not SMS_DISPONIBLE: return await update.message.reply_text("❌ El servicio de SMS no está disponible.")
     
-    msg = await update.message.reply_text("⏳ Iniciando navegador y buscando número de USA/Canadá... (Esto puede tardar 2-3 min).")
+    msg = await update.message.reply_text("⏳ Iniciando navegador y buscando número de USA para Amazon... (Esto puede tardar 2-3 min).")
 
     from faker import Faker
     fake = Faker('en_US')
     
     nombre = fake.first_name()
     apellido = fake.last_name()
-    email = f"{nombre.lower()}{random.randint(1000,9999)}@gmail.com"
     password = ''.join(random.choices(string.ascii_letters + string.digits, k=12)) + "!"
     calle = fake.street_address()
     ciudad = fake.city()
     estado = fake.state_abbr()
     zip_code = fake.zipcode()
 
-    texto_datos = "" # Inicializamos para evitar error si falla antes de generarlo
+    texto_datos = "" # Inicializamos
 
     try:
-        # 1. BUSCAR NÚMERO TEMPORAL (USA o Canadá)
+        # 1. BUSCAR NÚMERO TEMPORAL (USA)
         client = TempNumberClient()
         loop = asyncio.get_running_loop()
         pais_num = "United States"
@@ -608,13 +607,14 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return await msg.edit_text("❌ No hay números disponibles en TempNumber para USA. Intenta más tarde.")
             
         guardar_numero_usado(numero_amazon)
-        tiempo_inicio = time.time()
+        
+        # Formatear el número para Amazon (sin el +)
+        num_amazon_limpio = numero_amazon.replace('+', '').replace(' ', '').replace('-', '')
 
         texto_datos = (
-            f"📦 <b>Datos Generados</b>\n"
+            f"📦 <b>Datos Generados (Registro por Teléfono)</b>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"➤ <b>Nombre:</b> {nombre} {apellido}\n"
-            f"➤ <b>Email:</b> <code>{email}</code>\n"
             f"➤ <b>Pass:</b> <code>{password}</code>\n"
             f"➤ <b>Número:</b> <code>{numero_amazon}</code>\n"
             f"➤ <b>Dirección:</b> {calle}, {ciudad}, {estado} {zip_code}\n"
@@ -634,8 +634,10 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         options.add_argument('--disable-gpu')
         
         await msg.edit_text("⏳ Abriendo navegador y navegando a Amazon...")
+        # CORRECCIÓN DEL BINARIO AQUÍ:
         driver = uc.Chrome(options=options, browser_executable_path="/usr/bin/chromium")
         
+        # Ir a la página de registro de Amazon US
         driver.get("https://www.amazon.com/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=usflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
         
         wait = WebDriverWait(driver, 15)
@@ -644,34 +646,38 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             driver.quit()
             return await msg.edit_text(f"{texto_datos}\n❌ <b>Amazon bloqueó la IP de Render (Anti-Bot).</b>", parse_mode='HTML')
 
-        await msg.edit_text("⏳ Llenando formulario de registro...")
+        await msg.edit_text("⏳ Llenando formulario de registro (usando teléfono)...")
         
+        # Llenar Nombre
         wait.until(EC.presence_of_element_located((By.ID, "ap_customer_name"))).send_keys(f"{nombre} {apellido}")
-        driver.find_element(By.ID, "ap_email").send_keys(email)
+        
+        # Intentar buscar el campo de teléfono en lugar del correo
+        try:
+            campo_telefono = driver.find_element(By.ID, "ap_phone_number")
+            campo_telefono.send_keys(num_amazon_limpio)
+        except:
+            # Si Amazon no muestra el campo de teléfono directamente, puede que pida cambiar a modo teléfono
+            try:
+                link_telefono = driver.find_element(By.ID, "auth-show-password")
+                link_telefono.click()
+                time.sleep(2)
+                campo_telefono = driver.find_element(By.ID, "ap_phone_number")
+                campo_telefono.send_keys(num_amazon_limpio)
+            except:
+                driver.quit()
+                return await msg.edit_text(f"{texto_datos}\n❌ <b>Amazon no permite registrarse solo con teléfono directamente en esta página.</b>\nIntenta de nuevo más tarde.", parse_mode='HTML')
+
+        # Llenar Passwords
         driver.find_element(By.ID, "ap_password").send_keys(password)
         driver.find_element(By.ID, "ap_password_check").send_keys(password)
+        
+        # Click en Continuar
         driver.find_element(By.ID, "continue").click()
         
-        await msg.edit_text("⏳ Esperando pantalla de verificación de teléfono...")
+        await msg.edit_text("⏳ Esperando que Amazon envíe el SMS al número...")
         time.sleep(5)
         
-        # 3. PANTALLA DE TELÉFONO
-        try:
-            campo_telefono = wait.until(EC.presence_of_element_located((By.ID, "ap_phone_number")))
-            campo_telefono.send_keys(numero_amazon)
-            driver.find_element(By.ID, "continue").click()
-            await msg.edit_text("⏳ Número enviado. Esperando que llegue el SMS de Amazon a TempNumber...")
-        except:
-            if "Verify email address" in driver.page_source or "Enter OTP" in driver.page_source:
-                await msg.edit_text("⚠️ Amazon pidió verificar el email falso primero. No podemos continuar automáticamente.")
-                driver.quit()
-                return
-            else:
-                await msg.edit_text("⚠️ No se encontró el campo de teléfono.")
-                driver.quit()
-                return
-
-        # 4. ESPERAR EL SMS CON EL OTP
+        # 3. ESPERAR EL SMS CON EL OTP
         otp_code = None
         intentos_sms = 0
         while intentos_sms < 12:
@@ -695,7 +701,7 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             driver.quit()
             return await msg.edit_text(f"{texto_datos}\n❌ <b>No llegó el SMS de Amazon a tiempo.</b>", parse_mode='HTML')
 
-        # 5. INGRESAR EL OTP EN AMAZON
+        # 4. INGRESAR EL OTP EN AMAZON
         await msg.edit_text(f"⏳ ¡SMS recibido! (OTP: {otp_code}). Ingresándolo en Amazon...")
         try:
             campo_otp = wait.until(EC.presence_of_element_located((By.ID, "auth-mfa-otpcode")))
@@ -1501,7 +1507,7 @@ def main():
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 38.0 - SMS Reactivable).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 39.0 - Amazon Phone Only).")
     try:
         app.run_polling()
     except Exception as e:
