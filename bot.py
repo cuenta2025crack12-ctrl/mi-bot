@@ -634,8 +634,20 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         options.add_argument('--disable-gpu')
         
         await msg.edit_text("⏳ Abriendo navegador y navegando a Amazon...")
-        # CORRECCIÓN DEL BINARIO AQUÍ:
-        driver = uc.Chrome(options=options, browser_executable_path="/usr/bin/chromium")
+                # Detectar la ruta correcta de Chromium en Render
+        posibles_rutas = ["/usr/bin/chromium", "/usr/bin/chromium-browser"]
+        ruta_chrome = None
+        for ruta in posibles_rutas:
+            if os.path.exists(ruta):
+                ruta_chrome = ruta
+                break
+        
+        if not ruta_chrome:
+            driver.quit()
+            return await msg.edit_text(f"{texto_datos}\n❌ <b>No se encontró Chromium en el servidor.</b>\nVerifica que el Dockerfile esté instalando chromium.", parse_mode='HTML')
+
+        # Iniciar Chrome con la ruta correcta
+        driver = uc.Chrome(options=options, browser_executable_path=ruta_chrome)
         
         # Ir a la página de registro de Amazon US
         driver.get("https://www.amazon.com/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=usflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
