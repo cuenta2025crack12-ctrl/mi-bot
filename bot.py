@@ -635,7 +635,12 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await msg.edit_text("⏳ Abriendo navegador y navegando a Amazon...")
         
         # Detectar la ruta correcta de Chromium en Render
-        posibles_rutas = ["/usr/bin/chromium", "/usr/bin/chromium-browser"]
+posibles_rutas = [
+    "/usr/bin/chromium", 
+    "/usr/bin/chromium-browser", 
+    "/usr/lib/chromium/chromium",
+    "/usr/bin/chromium.shell"
+]
         ruta_chrome = None
         for ruta in posibles_rutas:
             if os.path.exists(ruta):
