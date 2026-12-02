@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 35.0 - EXIF + Ignorant Multi-Red + Menú Paginado + Buy Sukuna
+Versión 36.0 - Amazon Cookie Gen + EXIF + Ignorant Multi-Red
 """
 
 import re
@@ -16,6 +16,7 @@ import threading
 import asyncio
 import requests
 import phonenumbers
+import string
 from collections import defaultdict
 from phonenumbers import geocoder, carrier
 from datetime import datetime, timedelta
@@ -344,7 +345,6 @@ def _sms_coincide_plataforma(msg, plataforma):
 
 async def verificar_red_ignorant(numero_completo, plataforma):
     if not IGNORANT_DISPONIBLE: return False
-    # Ignorant soporta Amazon, Instagram, Snapchat de forma nativa
     plataformas_soportadas = ["Amazon", "Instagram"] 
     if plataforma not in plataformas_soportadas: return False
     
@@ -463,7 +463,6 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
                     guardar_numero_usado(temp_num); intentos += 1; continue 
             except: intentos += 1; continue
             
-            # Verificación con Ignorant para Amazon e Instagram
             if plataforma in ["Amazon", "Instagram"]:
                 await query.edit_message_text(f"⏳ Verificando si el número ya tiene cuenta de {plataforma}... (intento {intentos+1})")
                 if await verificar_red_ignorant(temp_num, plataforma):
@@ -553,15 +552,125 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
         try: await context.bot.send_message(chat_id=chat_id, text=f"⏳ <b>Tiempo agotado</b>\nNo llegaron SMS en 5 min.", parse_mode='HTML')
         except: pass
 
-# ============ EXTRACTOR DE METADATOS EXIF ============
+# ============ CREADOR DE CUENTAS / COOKIES AMAZON ============
+async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
+    if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
+    
+    msg = await update.message.reply_text("⏳ Iniciando navegador invisible para Amazon... (Esto puede tardar 1-2 min y consumir mucha RAM).")
+
+    from faker import Faker
+    fake = Faker('en_US')
+    
+    nombre = fake.first_name()
+    apellido = fake.last_name()
+    email = f"{nombre.lower()}{random.randint(1000,9999)}@gmail.com"
+    password = ''.join(random.choices(string.ascii_letters + string.digits, k=12)) + "!"
+    calle = fake.street_address()
+    ciudad = fake.city()
+    estado = fake.state_abbr()
+    zip_code = fake.zipcode()
+    
+    texto_datos = (
+        f"📦 <b>Datos Generados (USA)</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"➤ <b>Nombre:</b> {nombre} {apellido}\n"
+        f"➤ <b>Email:</b> <code>{email}</code>\n"
+        f"➤ <b>Pass:</b> <code>{password}</code>\n"
+        f"➤ <b>Dirección:</b> {calle}, {ciudad}, {estado} {zip_code}\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+    )
+
+    try:
+        import undetected_chromedriver as uc
+        from selenium.webdriver.common.by import By
+        from selenium.webdriver.support.ui import WebDriverWait
+        from selenium.webdriver.support import expected_conditions as EC
+        import time
+
+        options = uc.ChromeOptions()
+        options.add_argument('--headless=new')
+        options.add_argument('--no-sandbox')
+        options.add_argument('--disable-dev-shm-usage')
+        options.add_argument('--disable-gpu')
+        
+        # En Render, a veces se necesita especificar la ruta de Chrome si no está en el PATH estándar:
+        # options.binary_location = "/usr/bin/chromium"
+
+        await msg.edit_text("⏳ Abriendo navegador...")
+        driver = uc.Chrome(options=options)
+        
+        await msg.edit_text("⏳ Navegando a Amazon.com...")
+        driver.get("https://www.amazon.com/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=usflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
+        
+        wait = WebDriverWait(driver, 15)
+        
+        if "Sorry, we just need to make sure" in driver.page_source or "api-services-support@amazon.com" in driver.page_source:
+            driver.quit()
+            return await msg.edit_text(
+                f"{texto_datos}\n"
+                f"❌ <b>Amazon bloqueó la IP de Render (Anti-Bot).</b>\n"
+                f"💡 Usa estos datos para registrarte manualmente en tu PC.", 
+                parse_mode='HTML'
+            )
+
+        await msg.edit_text("⏳ Llenando formulario...")
+        
+        campo_nombre = wait.until(EC.presence_of_element_located((By.ID, "ap_customer_name")))
+        campo_nombre.send_keys(f"{nombre} {apellido}")
+        
+        campo_email = driver.find_element(By.ID, "ap_email")
+        campo_email.send_keys(email)
+        
+        campo_pass = driver.find_element(By.ID, "ap_password")
+        campo_pass.send_keys(password)
+        
+        campo_pass_check = driver.find_element(By.ID, "ap_password_check")
+        campo_pass_check.send_keys(password)
+        
+        boton = driver.find_element(By.ID, "continue")
+        boton.click()
+        
+        await msg.edit_text("⏳ Enviando formulario y esperando respuesta...")
+        time.sleep(5)
+        
+        if "Verify email address" in driver.page_source or "Enter OTP" in driver.page_source or "verify" in driver.current_url.lower():
+            cookies = driver.get_cookies()
+            cookie_string = "; ".join([f"{c['name']}={c['value']}" for c in cookies])
+            driver.quit()
+            
+            cookie_mostrar = cookie_string[:3800] + "..." if len(cookie_string) > 3800 else cookie_string
+            
+            await msg.edit_text(
+                f"{texto_datos}\n"
+                f"✅ <b>¡PASO 1 COMPLETADO!</b>\n"
+                f"Amazon pidió verificación. Cookies de sesión:\n\n"
+                f"<code>{cookie_mostrar}</code>\n\n"
+                f"⚠️ <i>Nota: Para activar la cuenta, verifica el OTP en el email (que es falso). Pero ya tienes la cookie.</i>",
+                parse_mode='HTML'
+            )
+        else:
+            driver.quit()
+            await msg.edit_text(
+                f"{texto_datos}\n"
+                f"❌ <b>No se pudo crear la cuenta.</b>\n"
+                f"Amazon bloqueó el formulario o pidió un Captcha. Usa los datos de arriba manual.",
+                parse_mode='HTML'
+            )
+
+    except Exception as e:
+        await msg.edit_text(f"❌ Error crítico en el navegador: {e}\n\n{texto_datos}", parse_mode='HTML')
+
+# ============ EXTRACTOR EXIF ============
 async def exif_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
-    if not PIL_DISPONIBLE: return await update.message.reply_text("❌ Pillow no está instalado en el servidor.")
+    if not PIL_DISPONIBLE: return await update.message.reply_text("❌ Pillow no instalado.")
 
     if not update.message.reply_to_message or not update.message.reply_to_message.photo:
-        return await update.message.reply_text("❌ Uso: Responde a una **foto** con el comando `/exif` para extraer sus metadatos.")
+        return await update.message.reply_text("❌ Uso: Responde a una **foto** con `/exif` para extraer metadatos.")
     
     msg = await update.message.reply_text("⏳ Analizando metadatos...")
 
@@ -575,7 +684,7 @@ async def exif_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         if not info_exif:
             os.remove(file_path)
-            return await msg.edit_text("❌ La imagen no contiene metadatos EXIF (probablemente fue comprimida por Telegram o WhatsApp).")
+            return await msg.edit_text("❌ La imagen no contiene metadatos EXIF (comprimida por Telegram).")
 
         datos = {}
         for tag_id, valor in info_exif.items():
@@ -585,8 +694,7 @@ async def exif_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         gps_info = ""
         if "GPSInfo" in datos:
             gps_data = {}
-            for key in datos["GPSInfo"]:
-                gps_data[GPSTAGS.get(key, key)] = datos["GPSInfo"][key]
+            for key in datos["GPSInfo"]: gps_data[GPSTAGS.get(key, key)] = datos["GPSInfo"][key]
             
             def convertir_a_grados(coordenadas):
                 def a_grados(val):
@@ -599,29 +707,24 @@ async def exif_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 lat_ref = gps_data.get("GPSLatitudeRef", "N")
                 lon = convertir_a_grados(gps_data.get("GPSLongitude", (0,0,0)))
                 lon_ref = gps_data.get("GPSLongitudeRef", "E")
-                
                 if lat_ref == "S": lat = -lat
                 if lon_ref == "W": lon = -lon
-                
                 gps_info = f"\n➤ <b>GPS:</b> <a href='https://www.google.com/maps?q={lat},{lon}'>Ver en Google Maps ({lat:.4f}, {lon:.4f})</a>"
-            except: gps_info = "\n➤ <b>GPS:</b> Datos presentes pero corruptos."
+            except: gps_info = "\n➤ <b>GPS:</b> Datos corruptos."
 
         texto = f"📸 <b>{NOMBRE_BOT} | EXIF Data</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-        texto += f"➤ <b>Marca:</b> {datos.get('Make', 'N/A')}\n"
-        texto += f"➤ <b>Modelo:</b> {datos.get('Model', 'N/A')}\n"
-        texto += f"➤ <b>Software:</b> {datos.get('Software', 'N/A')}\n"
-        texto += f"➤ <b>Fecha original:</b> {datos.get('DateTimeOriginal', 'N/A')}\n"
+        texto += f"➤ <b>Marca:</b> {datos.get('Make', 'N/A')}\n➤ <b>Modelo:</b> {datos.get('Model', 'N/A')}\n"
+        texto += f"➤ <b>Software:</b> {datos.get('Software', 'N/A')}\n➤ <b>Fecha:</b> {datos.get('DateTimeOriginal', 'N/A')}\n"
         if gps_info: texto += gps_info + "\n"
         texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
 
         await msg.edit_text(texto, parse_mode='HTML', disable_web_page_preview=True)
 
-    except Exception as e:
-        await msg.edit_text(f"❌ Error al procesar la imagen: {e}")
+    except Exception as e: await msg.edit_text(f"❌ Error: {e}")
     finally:
         if os.path.exists(f"exif_{user.id}.jpg"): os.remove(f"exif_{user.id}.jpg")
 
-# ============ GENERADOR DE IDENTIDAD COMPLETA ============
+# ============ GENERADOR DE IDENTIDAD ============
 async def identity_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
@@ -631,7 +734,7 @@ async def identity_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     locales = {'es': 'es_ES', 'us': 'en_US', 'mx': 'es_MX', 'co': 'es_CO', 'ar': 'es_AR', 'br': 'pt_BR', 'fr': 'fr_FR', 'de': 'de_DE', 'it': 'it_IT', 'uk': 'en_GB', 'ca': 'en_CA', 'au': 'en_AU'}
     locale = locales.get(codigo, 'es_ES')
 
-    msg = await update.message.reply_text("⏳ Generando identidad completa y foto...")
+    msg = await update.message.reply_text("⏳ Generando identidad...")
     try:
         from faker import Faker
         fake = Faker(locale)
@@ -673,7 +776,7 @@ async def identity_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else: await msg.edit_text(texto + "\n\n<i>(No se pudo cargar la foto)</i>", parse_mode='HTML')
 
     except Exception as e:
-        await msg.edit_text(f"❌ Error al generar identidad: {e}")
+        await msg.edit_text(f"❌ Error: {e}")
         if os.path.exists(f"identity_{user.id}.jpg"): os.remove(f"identity_{user.id}.jpg")
 
 # ============ BÚSQUEDA DE USUARIOS ============
@@ -704,7 +807,7 @@ async def user_search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         encontrados = list(set(encontrados))[:15]
         if not encontrados:
-            return await msg.edit_text(f"🔍 <b>Búsqueda de Usuario</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Usuario:</b> <code>{username}</code>\n➤ <b>Resultado:</b> ❌ No se encontraron perfiles.\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>", parse_mode='HTML')
+            return await msg.edit_text(f"🔍 <b>Búsqueda</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Usuario:</b> <code>{username}</code>\n➤ <b>Resultado:</b> ❌ No se encontraron perfiles.\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>", parse_mode='HTML')
 
         texto = f"🔍 <b>{NOMBRE_BOT} | User Recon</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Usuario:</b> <code>{username}</code>\n➤ <b>Encontrado en {len(encontrados)} sitios:</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         for sitio, link in encontrados: texto += f"✅ <b>{sitio[:20]}:</b> <a href='{link}'>Ver perfil</a>\n"
@@ -802,7 +905,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmds_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
-    caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 19\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
+    caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 20\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
     keyboard = [
         [InlineKeyboardButton("⚡ Gateways", callback_data='menu_gateways', api_kwargs={"style": "primary"}), InlineKeyboardButton("⚙️ Tools", callback_data='menu_tools', api_kwargs={"style": "primary"})], 
         [InlineKeyboardButton("📰 References ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"}), InlineKeyboardButton("🆓 Free Group ↗", url="https://t.me/tu_grupo", api_kwargs={"style": "success"})], 
@@ -1189,6 +1292,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "1️⃣8️⃣ `/identity` - Identidad Completa\n"
             "1️⃣9️⃣ `/user` - Buscar Usuario en Redes\n"
             "2️⃣0️⃣ `/exif` - Metadatos de Foto\n"
+            "2️⃣1️⃣ `/amz_cookie` - Crear Cuenta/Cookie Amazon\n"
             "<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             "💡 <i>Página 2 de 2</i>"
         )
@@ -1197,7 +1301,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except: pass
 
     elif query.data == 'btn_back_main':
-        caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 20\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
+        caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 21\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
         keyboard = [[InlineKeyboardButton("⚡ Gateways", callback_data='menu_gateways', api_kwargs={"style": "primary"}), InlineKeyboardButton("⚙️ Tools", callback_data='menu_tools', api_kwargs={"style": "primary"})], [InlineKeyboardButton("📈 Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"})]]
         if es_admin(user.id): keyboard.append([InlineKeyboardButton("👑 Panel de Control", callback_data='owner_panel', api_kwargs={"style": "danger"})])
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
@@ -1245,6 +1349,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'identity': await identity_cmd(update, context)
         elif cmd == 'user': await user_search_cmd(update, context)
         elif cmd == 'exif': await exif_cmd(update, context)
+        elif cmd == 'amz_cookie': await amz_cookie_cmd(update, context)
 
 # ============ ARRANQUE ============
 async def post_init(application: Application) -> None:
@@ -1290,12 +1395,13 @@ def main():
     app.add_handler(CommandHandler("identity", identity_cmd))
     app.add_handler(CommandHandler("user", user_search_cmd))
     app.add_handler(CommandHandler("exif", exif_cmd))
+    app.add_handler(CommandHandler("amz_cookie", amz_cookie_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 35.0 - EXIF + Ignorant Multi-Red).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 36.0 - Amazon Cookie Gen).")
     try:
         app.run_polling()
     except Exception as e:
