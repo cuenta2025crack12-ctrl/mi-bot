@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 39.3 - Fix Amz Cookie (chromedriver robusto + driver=None)
+Versión 40.1 - SMS con Filtro Real de Historial + Monitor de Números Nuevos
 """
 
 import re
@@ -329,6 +329,9 @@ PLATAFORMAS_PATRONES = {
 
 PLATAFORMAS = {nombre: nombre for nombre in PLATAFORMAS_PATRONES}
 
+# Cache para no saturar la API al revisar historiales
+cache_historial = {}
+
 def _extraer_numero(item):
     if isinstance(item, dict): return item.get("ToNumber") or item.get("number") or item.get("phone")
     if isinstance(item, str): return item
@@ -391,27 +394,51 @@ async def sms_platform_selected(update: Update, context: ContextTypes.DEFAULT_TY
     if plataforma not in PLATAFORMAS_PATRONES: return await query.edit_message_text("❌ Plataforma inválida.")
     context.user_data['sms_plataforma'] = plataforma
 
-    await query.edit_message_text(f"⏳ Buscando países para {plataforma}...")
+    await query.edit_message_text(f"⏳ Buscando países y verificando historial de números para {plataforma}...")
     try:
         client = TempNumberClient()
         paises_comunes = ["United States", "United Kingdom", "Canada", "France", "Germany", "Netherlands", "Sweden"]
         paises_disponibles = []
         loop = asyncio.get_running_loop()
 
-        def obtener_pais(pais):
-            try: return pais, client.get_numbers(country_name=pais) or []
-            except: return pais, []
+        def obtener_y_filtrar_pais(pais):
+            try:
+                numeros = client.get_numbers(country_name=pais) or []
+                if not numeros: return pais, 0
+                
+                # Revisamos el historial de los primeros 10 números para no saturar la API
+                numeros_limpios = 0
+                for item in numeros[:10]:
+                    num = _extraer_numero(item)
+                    if not num: continue
+                    
+                    # Si ya lo usamos en el bot, lo saltamos
+                    if numero_ya_usado(num): continue
+                    
+                    # Revisar historial
+                    try:
+                        historial = client.get_messages(num) or []
+                        # Si tiene historial de la plataforma, no lo contamos
+                        if any(_sms_coincide_plataforma(m, plataforma) for m in historial):
+                            continue
+                        # Si está limpio, lo contamos
+                        numeros_limpios += 1
+                    except:
+                        pass
+                
+                return pais, numeros_limpios
+            except: return pais, 0
 
-        tareas = [loop.run_in_executor(None, obtener_pais, p) for p in paises_comunes]
+        tareas = [loop.run_in_executor(None, obtener_y_filtrar_pais, p) for p in paises_comunes]
         resultados = await asyncio.gather(*tareas, return_exceptions=True)
 
         for res in resultados:
             if not isinstance(res, Exception):
-                pais, numeros = res
-                if numeros: paises_disponibles.append((pais, len(numeros)))
+                pais, cant_limpios = res
+                if cant_limpios > 0: paises_disponibles.append((pais, cant_limpios))
 
         if not paises_disponibles:
-            return await query.edit_message_text(f"❌ No hay países disponibles para {plataforma}. Intenta otra.")
+            return await query.edit_message_text(f"❌ No hay números limpios disponibles para {plataforma}. Intenta otra.")
 
         keyboard, row = [], []
         for pais, cant in paises_disponibles:
@@ -421,7 +448,7 @@ async def sms_platform_selected(update: Update, context: ContextTypes.DEFAULT_TY
         keyboard.append([InlineKeyboardButton("🔙 Volver", callback_data="sms_back")])
 
         await query.edit_message_text(
-            f"🌍 <b>{NOMBRE_BOT} | Países</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ Plataforma: <b>{plataforma}</b>\n➤ Selecciona un país:",
+            f"🌍 <b>{NOMBRE_BOT} | Países (Limpios para {plataforma})</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ Selecciona un país:",
             reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML'
         )
     except Exception as e: await query.edit_message_text(f"❌ Error: {e}")
@@ -436,7 +463,7 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
     if sesion and sesion.get("task") and not sesion["task"].done():
         return await query.edit_message_text("⏳ Ya tienes una escucha activa. Usa /sms para cancelarla.")
 
-    await query.edit_message_text(f"⏳ Buscando un número nuevo en {pais}...")
+    await query.edit_message_text(f"⏳ Obteniendo el mejor número para {plataforma} en {pais}...")
     try:
         client = TempNumberClient()
         loop = asyncio.get_running_loop()
@@ -448,7 +475,9 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
         numeros = await loop.run_in_executor(None, fetch_numeros)
         if not numeros: return await query.edit_message_text("❌ No se pudo obtener número. Intenta de nuevo.")
 
-        numero_elegido, intentos, max_intentos = None, 0, 10
+        numero_elegido = None
+        intentos = 0
+        max_intentos = 15
 
         for item in numeros:
             if intentos >= max_intentos: break
@@ -457,20 +486,29 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
             
             try:
                 historial = await loop.run_in_executor(None, client.get_messages, temp_num) or []
+                # Si tiene historial de la plataforma, lo descartamos
                 if any(_sms_coincide_plataforma(m, plataforma) for m in historial):
-                    guardar_numero_usado(temp_num); intentos += 1; continue 
-            except: intentos += 1; continue
+                    guardar_numero_usado(temp_num)
+                    intentos += 1
+                    continue 
+            except: 
+                intentos += 1
+                continue
             
+            # Si es Amazon o Instagram, verificar con ignorant
             if plataforma in ["Amazon", "Instagram"]:
                 await query.edit_message_text(f"⏳ Verificando si el número ya tiene cuenta de {plataforma}... (intento {intentos+1})")
                 if await verificar_red_ignorant(temp_num, plataforma):
-                    guardar_numero_usado(temp_num); intentos += 1; continue
+                    guardar_numero_usado(temp_num)
+                    intentos += 1
+                    continue
             
-            numero_elegido = temp_num; break
+            numero_elegido = temp_num
+            break
 
         if not numero_elegido:
             return await query.edit_message_text(
-                f"⚠️ No se encontraron números nuevos para {plataforma} en {pais}.\n"
+                f"⚠️ No se encontraron números limpios para {plataforma} en {pais}.\n"
                 f"Intenta con otro país o plataforma."
             )
 
@@ -562,36 +600,92 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
             )
         except: pass
 
+# ============ MONITOR DE NÚMEROS NUEVOS ============
+async def monitor_nuevos_numeros(app):
+    """Tarea en segundo plano que revisa cada 30 min si hay números nuevos y los reporta al Owner."""
+    await asyncio.sleep(10) # Esperar a que el bot arranque bien
+    
+    while True:
+        try:
+            print("🔍 Revisando números nuevos...")
+            client = TempNumberClient()
+            loop = asyncio.get_running_loop()
+            
+            # Revisamos solo 2 países y 1 plataforma para no saturar
+            paises = ["United States", "United Kingdom"]
+            plataformas = ["Amazon", "Instagram"] 
+            
+            for pais in paises:
+                for plataforma in plataformas:
+                    def revisar():
+                        try:
+                            nums = client.get_numbers(country_name=pais) or []
+                            limpios = 0
+                            con_historial = {}
+                            
+                            for item in nums[:5]: # Revisar solo los primeros 5
+                                num = _extraer_numero(item)
+                                if not num or numero_ya_usado(num): continue
+                                
+                                try:
+                                    hist = client.get_messages(num) or []
+                                    tiene_historial = False
+                                    for p in PLATAFORMAS_PATRONES:
+                                        if any(_sms_coincide_plataforma(m, p) for m in hist):
+                                            tiene_historial = True
+                                            con_historial[p] = con_historial.get(p, 0) + 1
+                                            break
+                                    
+                                    if not tiene_historial:
+                                        limpios += 1
+                                except: pass
+                            
+                            return limpios, con_historial
+                        except: return 0, {}
+                    
+                    limpios, con_hist = await loop.run_in_executor(None, revisar)
+                    
+                    if limpios > 0 or con_hist:
+                        mensaje = f"🔔 <b>Reporte de Números ({pais})</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                        if limpios > 0:
+                            mensaje += f"✅ <b>Limpios:</b> {limpios} (Sin historial)\n"
+                        if con_hist:
+                            mensaje += f"⚠️ <b>Con historial:</b>\n"
+                            for p, c in con_hist.items():
+                                mensaje += f"  • {p}: {c}\n"
+                        mensaje += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>"
+                        
+                        try:
+                            await app.bot.send_message(chat_id=OWNER_ID, text=mensaje, parse_mode='HTML')
+                        except: pass
+                        
+        except Exception as e:
+            print(f"Error en monitor: {e}")
+        
+        await asyncio.sleep(1800) # Esperar 30 minutos
+
 # ============ CREADOR DE CUENTAS / COOKIES AMAZON ============
 def cerrar_driver(driver):
-    """Cierra el driver de Selenium de forma segura."""
     try:
         if driver is not None:
             driver.quit()
     except Exception:
         pass
 
-
 def buscar_chromedriver():
-    """Busca el binario de chromedriver en rutas típicas."""
-    # 1) PATH
     ruta = shutil.which("chromedriver")
     if ruta: return ruta
-    # 2) Rutas comunes Debian/Ubuntu
     for p in ("/usr/bin/chromedriver", "/usr/local/bin/chromedriver", "/usr/lib/chromium/chromedriver"):
         if os.path.exists(p): return p
     return None
 
-
 def buscar_chromium():
-    """Busca el binario del navegador Chromium."""
     for nombre in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
         ruta = shutil.which(nombre)
         if ruta: return ruta
     for p in ("/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"):
         if os.path.exists(p): return p
     return None
-
 
 async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -613,10 +707,9 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     zip_code = fake.zipcode()
 
     texto_datos = ""
-    driver = None  # 👈 IMPORTANTE: inicializar antes del try
+    driver = None
 
     try:
-        # 1. BUSCAR NÚMERO TEMPORAL (USA)
         client = TempNumberClient()
         loop = asyncio.get_running_loop()
         pais_num = "United States"
@@ -638,7 +731,6 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             
         guardar_numero_usado(numero_amazon)
         
-        # Formatear el número para Amazon (sin el +)
         num_amazon_limpio = numero_amazon.replace('+', '').replace(' ', '').replace('-', '')
 
         texto_datos = (
@@ -651,7 +743,6 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         )
 
-        # 2. INICIAR SELENIUM
         import undetected_chromedriver as uc
         from selenium.webdriver.common.by import By
         from selenium.webdriver.support.ui import WebDriverWait
@@ -666,21 +757,18 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         await msg.edit_text("⏳ Abriendo navegador y navegando a Amazon...")
 
-        # Detectar binarios
         chromedriver_path = buscar_chromedriver()
         chromium_path = buscar_chromium()
 
         if not chromedriver_path:
             return await msg.edit_text(
-                f"{texto_datos}\n❌ <b>No se encontró chromedriver en el servidor.</b>\n"
-                f"Necesitas un Dockerfile que instale <code>chromium</code> y <code>chromium-driver</code>.",
+                f"{texto_datos}\n❌ <b>No se encontró chromedriver en el servidor.</b>",
                 parse_mode='HTML'
             )
 
         if chromium_path:
             options.binary_location = chromium_path
 
-        # Iniciar Chrome de forma controlada
         try:
             driver = uc.Chrome(
                 options=options,
@@ -689,29 +777,20 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         except Exception as e:
             cerrar_driver(driver)
-            return await msg.edit_text(
-                f"{texto_datos}\n❌ <b>Error al iniciar el navegador:</b> {e}",
-                parse_mode='HTML'
-            )
+            return await msg.edit_text(f"{texto_datos}\n❌ <b>Error al iniciar el navegador:</b> {e}", parse_mode='HTML')
         
-        # Ir a la página de registro de Amazon US
         driver.get("https://www.amazon.com/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=usflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
         
         wait = WebDriverWait(driver, 15)
         
         if "Sorry, we just need to make sure" in driver.page_source:
             cerrar_driver(driver)
-            return await msg.edit_text(
-                f"{texto_datos}\n❌ <b>Amazon bloqueó la IP de Render (Anti-Bot).</b>",
-                parse_mode='HTML'
-            )
+            return await msg.edit_text(f"{texto_datos}\n❌ <b>Amazon bloqueó la IP de Render (Anti-Bot).</b>", parse_mode='HTML')
 
         await msg.edit_text("⏳ Llenando formulario de registro (usando teléfono)...")
         
-        # Llenar Nombre
         wait.until(EC.presence_of_element_located((By.ID, "ap_customer_name"))).send_keys(f"{nombre} {apellido}")
         
-        # Intentar buscar el campo de teléfono en lugar del correo
         try:
             campo_telefono = driver.find_element(By.ID, "ap_phone_number")
             campo_telefono.send_keys(num_amazon_limpio)
@@ -724,22 +803,15 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 campo_telefono.send_keys(num_amazon_limpio)
             except:
                 cerrar_driver(driver)
-                return await msg.edit_text(
-                    f"{texto_datos}\n❌ <b>Amazon no permite registrarse solo con teléfono directamente en esta página.</b>\nIntenta de nuevo más tarde.",
-                    parse_mode='HTML'
-                )
+                return await msg.edit_text(f"{texto_datos}\n❌ <b>Amazon no permite registrarse solo con teléfono directamente.</b>", parse_mode='HTML')
 
-        # Llenar Passwords
         driver.find_element(By.ID, "ap_password").send_keys(password)
         driver.find_element(By.ID, "ap_password_check").send_keys(password)
-        
-        # Click en Continuar
         driver.find_element(By.ID, "continue").click()
         
         await msg.edit_text("⏳ Esperando que Amazon envíe el SMS al número...")
         time.sleep(5)
         
-        # 3. ESPERAR EL SMS CON EL OTP
         otp_code = None
         intentos_sms = 0
         while intentos_sms < 12:
@@ -761,12 +833,8 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             
         if not otp_code:
             cerrar_driver(driver)
-            return await msg.edit_text(
-                f"{texto_datos}\n❌ <b>No llegó el SMS de Amazon a tiempo.</b>",
-                parse_mode='HTML'
-            )
+            return await msg.edit_text(f"{texto_datos}\n❌ <b>No llegó el SMS de Amazon a tiempo.</b>", parse_mode='HTML')
 
-        # 4. INGRESAR EL OTP EN AMAZON
         await msg.edit_text(f"⏳ ¡SMS recibido! (OTP: {otp_code}). Ingresándolo en Amazon...")
         try:
             campo_otp = wait.until(EC.presence_of_element_located((By.ID, "auth-mfa-otpcode")))
@@ -774,7 +842,6 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             driver.find_element(By.ID, "auth-signin-button").click()
             time.sleep(5)
             
-            # Extraer Cookies
             cookies = driver.get_cookies()
             cookie_string = "; ".join([f"{c['name']}={c['value']}" for c in cookies])
             cerrar_driver(driver)
@@ -790,13 +857,9 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         except Exception as e:
             cerrar_driver(driver)
-            await msg.edit_text(
-                f"{texto_datos}\n❌ <b>Error al ingresar el OTP o Amazon pidió Captcha final:</b> {e}",
-                parse_mode='HTML'
-            )
+            await msg.edit_text(f"{texto_datos}\n❌ <b>Error al ingresar el OTP:</b> {e}", parse_mode='HTML')
 
     except Exception as e:
-        # Aseguramos cierre del driver si existe
         cerrar_driver(driver)
         try:
             if texto_datos:
@@ -828,7 +891,7 @@ async def exif_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         if not info_exif:
             os.remove(file_path)
-            return await msg.edit_text("❌ La imagen no contiene metadatos EXIF (comprimida por Telegram).")
+            return await msg.edit_text("❌ La imagen no contiene metadatos EXIF.")
 
         datos = {}
         for tag_id, valor in info_exif.items():
@@ -1532,7 +1595,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ============ ARRANQUE ============
 async def post_init(application: Application) -> None:
     asyncio.create_task(descargar_worker())
+    asyncio.create_task(monitor_nuevos_numeros(application))
     print("✅ Worker de descargas iniciado.")
+    print("✅ Monitor de números iniciado.")
 
 def main():
     init_db()
@@ -1579,7 +1644,7 @@ def main():
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 39.3 - Fix Amz Cookie).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 40.1 - SMS con Filtro Real).")
     try:
         app.run_polling()
     except Exception as e:
