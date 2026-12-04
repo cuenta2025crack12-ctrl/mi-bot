@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 40.1 - SMS con Filtro Real de Historial + Monitor de Números Nuevos
+Versión 40.2 - SMS Ultra Optimizado (Caché + Búsqueda Rápida + 3 min + ignorant)
 """
 
 import re
@@ -64,6 +64,11 @@ NOMBRE_BOT = "Sukuna Chk"
 # ============ COLA DE DESCARGAS ============
 cola_descargas = asyncio.Queue()
 archivos_audio = {}
+
+# ============ CACHÉ SMS ============
+# Estructura: { "plataforma_pais": {"data": (limpios, hist), "timestamp": time} }
+cache_sms = {}
+CACHE_TTL = 600 # 10 minutos
 
 # ============ SERVIDOR WEB ============
 web_app = Flask(__name__)
@@ -329,9 +334,6 @@ PLATAFORMAS_PATRONES = {
 
 PLATAFORMAS = {nombre: nombre for nombre in PLATAFORMAS_PATRONES}
 
-# Cache para no saturar la API al revisar historiales
-cache_historial = {}
-
 def _extraer_numero(item):
     if isinstance(item, dict): return item.get("ToNumber") or item.get("number") or item.get("phone")
     if isinstance(item, str): return item
@@ -394,64 +396,68 @@ async def sms_platform_selected(update: Update, context: ContextTypes.DEFAULT_TY
     if plataforma not in PLATAFORMAS_PATRONES: return await query.edit_message_text("❌ Plataforma inválida.")
     context.user_data['sms_plataforma'] = plataforma
 
-    await query.edit_message_text(f"⏳ Buscando países y verificando historial de números para {plataforma}...")
-    try:
-        client = TempNumberClient()
-        paises_comunes = ["United States", "United Kingdom", "Canada", "France", "Germany", "Netherlands", "Sweden"]
-        paises_disponibles = []
-        loop = asyncio.get_running_loop()
+    # --- LÓGICA DE CACHÉ ---
+    cache_key = f"{plataforma}_paises"
+    if cache_key in cache_sms and (time.time() - cache_sms[cache_key]['timestamp'] < CACHE_TTL):
+        paises_disponibles = cache_sms[cache_key]['data']
+    else:
+        await query.edit_message_text(f"⏳ Buscando países y verificando historial (solo 3 números por país)...")
+        try:
+            client = TempNumberClient()
+            paises_comunes = ["United States", "United Kingdom", "Canada", "France", "Germany", "Netherlands", "Sweden"]
+            paises_disponibles = []
+            loop = asyncio.get_running_loop()
 
-        def obtener_y_filtrar_pais(pais):
-            try:
-                numeros = client.get_numbers(country_name=pais) or []
-                if not numeros: return pais, 0
-                
-                # Revisamos el historial de los primeros 10 números para no saturar la API
-                numeros_limpios = 0
-                for item in numeros[:10]:
-                    num = _extraer_numero(item)
-                    if not num: continue
+            def obtener_y_filtrar_pais(pais):
+                try:
+                    numeros = client.get_numbers(country_name=pais) or []
+                    if not numeros: return pais, 0
                     
-                    # Si ya lo usamos en el bot, lo saltamos
-                    if numero_ya_usado(num): continue
+                    # SOLO REVISAMOS LOS PRIMEROS 3 NÚMEROS
+                    numeros_limpios = 0
+                    for item in numeros[:3]:
+                        num = _extraer_numero(item)
+                        if not num: continue
+                        if numero_ya_usado(num): continue
+                        
+                        try:
+                            historial = client.get_messages(num) or []
+                            if any(_sms_coincide_plataforma(m, plataforma) for m in historial):
+                                continue
+                            numeros_limpios += 1
+                        except: pass
                     
-                    # Revisar historial
-                    try:
-                        historial = client.get_messages(num) or []
-                        # Si tiene historial de la plataforma, no lo contamos
-                        if any(_sms_coincide_plataforma(m, plataforma) for m in historial):
-                            continue
-                        # Si está limpio, lo contamos
-                        numeros_limpios += 1
-                    except:
-                        pass
-                
-                return pais, numeros_limpios
-            except: return pais, 0
+                    return pais, numeros_limpios
+                except: return pais, 0
 
-        tareas = [loop.run_in_executor(None, obtener_y_filtrar_pais, p) for p in paises_comunes]
-        resultados = await asyncio.gather(*tareas, return_exceptions=True)
+            tareas = [loop.run_in_executor(None, obtener_y_filtrar_pais, p) for p in paises_comunes]
+            resultados = await asyncio.gather(*tareas, return_exceptions=True)
 
-        for res in resultados:
-            if not isinstance(res, Exception):
-                pais, cant_limpios = res
-                if cant_limpios > 0: paises_disponibles.append((pais, cant_limpios))
+            for res in resultados:
+                if not isinstance(res, Exception):
+                    pais, cant_limpios = res
+                    if cant_limpios > 0: paises_disponibles.append((pais, cant_limpios))
 
-        if not paises_disponibles:
-            return await query.edit_message_text(f"❌ No hay números limpios disponibles para {plataforma}. Intenta otra.")
+            # Guardar en caché
+            cache_sms[cache_key] = {'data': paises_disponibles, 'timestamp': time.time()}
 
-        keyboard, row = [], []
-        for pais, cant in paises_disponibles:
-            row.append(InlineKeyboardButton(f"{pais} ({cant})", callback_data=f"sms_pais_{pais}"))
-            if len(row) == 2: keyboard.append(row); row = []
-        if row: keyboard.append(row)
-        keyboard.append([InlineKeyboardButton("🔙 Volver", callback_data="sms_back")])
+        except Exception as e: 
+            return await query.edit_message_text(f"❌ Error al buscar países: {e}")
 
-        await query.edit_message_text(
-            f"🌍 <b>{NOMBRE_BOT} | Países (Limpios para {plataforma})</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ Selecciona un país:",
-            reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML'
-        )
-    except Exception as e: await query.edit_message_text(f"❌ Error: {e}")
+    if not paises_disponibles:
+        return await query.edit_message_text(f"❌ No hay números limpios disponibles para {plataforma}. Intenta otra.")
+
+    keyboard, row = [], []
+    for pais, cant in paises_disponibles:
+        row.append(InlineKeyboardButton(f"{pais} ({cant})", callback_data=f"sms_pais_{pais}"))
+        if len(row) == 2: keyboard.append(row); row = []
+    if row: keyboard.append(row)
+    keyboard.append([InlineKeyboardButton("🔙 Volver", callback_data="sms_back")])
+
+    await query.edit_message_text(
+        f"🌍 <b>{NOMBRE_BOT} | Países (Limpios para {plataforma})</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ Selecciona un país:",
+        reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML'
+    )
 
 async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query; await query.answer()
@@ -486,7 +492,6 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
             
             try:
                 historial = await loop.run_in_executor(None, client.get_messages, temp_num) or []
-                # Si tiene historial de la plataforma, lo descartamos
                 if any(_sms_coincide_plataforma(m, plataforma) for m in historial):
                     guardar_numero_usado(temp_num)
                     intentos += 1
@@ -495,7 +500,6 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
                 intentos += 1
                 continue
             
-            # Si es Amazon o Instagram, verificar con ignorant
             if plataforma in ["Amazon", "Instagram"]:
                 await query.edit_message_text(f"⏳ Verificando si el número ya tiene cuenta de {plataforma}... (intento {intentos+1})")
                 if await verificar_red_ignorant(temp_num, plataforma):
@@ -520,7 +524,7 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
             f"➤ <b>Plataforma:</b> {plataforma}\n➤ <b>País:</b> {pais}\n"
             f"➤ <b>Número:</b> <code>{numero_elegido}</code>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ Úsalo en <b>{plataforma}</b>.\n"
-            f"➤ <b>El bot está escuchando (5 min)...</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>El bot está escuchando (3 min)...</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"⚠️ <i>Solo se enviarán SMS nuevos.</i>"
         )
         
@@ -541,7 +545,8 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
     inicio_escucha = time.time()
     mensajes_enviados = set()
 
-    while time.time() - inicio_escucha < 300:
+    # --- 3 MINUTOS DE ESCUCHA (180 segundos) ---
+    while time.time() - inicio_escucha < 180:
         sesion = sesiones_sms.get(user_id)
         if not sesion or sesion.get("task") is not asyncio.current_task(): break
 
@@ -591,10 +596,10 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
     if sesiones_sms.get(user_id, {}).get("numero") == numero:
         try:
             pais_encoded = pais.replace(' ', '_')
-            kb = [[InlineKeyboardButton("🔄 Reactivar Número", callback_data=f"reactivar_{numero}_{plataforma}_{pais_encoded}")]]
+            kb = [[InlineKeyboardButton("🔄 Seguir Escuchando", callback_data=f"reactivar_{numero}_{plataforma}_{pais_encoded}")]]
             await context.bot.send_message(
                 chat_id=chat_id, 
-                text=f"⏳ <b>Tiempo de escucha agotado</b>\nNo llegaron SMS en 5 min para <code>{numero}</code>.\n\nPuedes pulsar el botón para escuchar otros 5 minutos.", 
+                text=f"⏳ <b>Tiempo de escucha agotado (3 min)</b>\nNo llegaron SMS nuevos para <code>{numero}</code>.\n\nPuedes pulsar el botón para escuchar 3 minutos más.", 
                 reply_markup=InlineKeyboardMarkup(kb),
                 parse_mode='HTML'
             )
@@ -602,16 +607,13 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
 
 # ============ MONITOR DE NÚMEROS NUEVOS ============
 async def monitor_nuevos_numeros(app):
-    """Tarea en segundo plano que revisa cada 30 min si hay números nuevos y los reporta al Owner."""
-    await asyncio.sleep(10) # Esperar a que el bot arranque bien
-    
+    await asyncio.sleep(10) 
     while True:
         try:
             print("🔍 Revisando números nuevos...")
             client = TempNumberClient()
             loop = asyncio.get_running_loop()
             
-            # Revisamos solo 2 países y 1 plataforma para no saturar
             paises = ["United States", "United Kingdom"]
             plataformas = ["Amazon", "Instagram"] 
             
@@ -623,7 +625,7 @@ async def monitor_nuevos_numeros(app):
                             limpios = 0
                             con_historial = {}
                             
-                            for item in nums[:5]: # Revisar solo los primeros 5
+                            for item in nums[:5]:
                                 num = _extraer_numero(item)
                                 if not num or numero_ya_usado(num): continue
                                 
@@ -639,7 +641,6 @@ async def monitor_nuevos_numeros(app):
                                     if not tiene_historial:
                                         limpios += 1
                                 except: pass
-                            
                             return limpios, con_historial
                         except: return 0, {}
                     
@@ -658,19 +659,16 @@ async def monitor_nuevos_numeros(app):
                         try:
                             await app.bot.send_message(chat_id=OWNER_ID, text=mensaje, parse_mode='HTML')
                         except: pass
-                        
         except Exception as e:
             print(f"Error en monitor: {e}")
         
-        await asyncio.sleep(1800) # Esperar 30 minutos
+        await asyncio.sleep(1800)
 
 # ============ CREADOR DE CUENTAS / COOKIES AMAZON ============
 def cerrar_driver(driver):
     try:
-        if driver is not None:
-            driver.quit()
-    except Exception:
-        pass
+        if driver is not None: driver.quit()
+    except: pass
 
 def buscar_chromedriver():
     ruta = shutil.which("chromedriver")
@@ -761,10 +759,7 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         chromium_path = buscar_chromium()
 
         if not chromedriver_path:
-            return await msg.edit_text(
-                f"{texto_datos}\n❌ <b>No se encontró chromedriver en el servidor.</b>",
-                parse_mode='HTML'
-            )
+            return await msg.edit_text(f"{texto_datos}\n❌ <b>No se encontró chromedriver en el servidor.</b>", parse_mode='HTML')
 
         if chromium_path:
             options.binary_location = chromium_path
@@ -1387,7 +1382,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query; await query.answer()
     user = query.from_user 
     
-    # --- LÓGICA DE REACTIVAR SMS ---
     if query.data.startswith('reactivar_'):
         partes = query.data.split('_')
         if len(partes) >= 4:
@@ -1399,7 +1393,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if sesion and sesion.get("task") and not sesion["task"].done():
                 return await query.answer("⏳ Ya está activo.", show_alert=True)
                 
-            await query.answer("🔄 Reactivando escucha por 5 min...", show_alert=True)
+            await query.answer("🔄 Reactivando escucha por 3 min...", show_alert=True)
             
             tiempo_inicio = time.time()
             texto = (
@@ -1407,7 +1401,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"➤ <b>Plataforma:</b> {plataforma}\n➤ <b>País:</b> {pais}\n"
                 f"➤ <b>Número:</b> <code>{numero}</code>\n"
                 f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                f"➤ <b>El bot está escuchando de nuevo (5 min)...</b>\n"
+                f"➤ <b>El bot está escuchando de nuevo (3 min)...</b>\n"
             )
             kb = [[InlineKeyboardButton("🔄 Reactivar de Nuevo", callback_data=f"reactivar_{numero}_{plataforma}_{partes[3]}")]]
             try:
@@ -1420,7 +1414,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             task.add_done_callback(lambda _t, uid=user.id: sesiones_sms.pop(uid, None))
             return
 
-    # --- RESTO DE BOTONES ---
     if query.data.startswith('sms_plat_'): await sms_platform_selected(update, context)
     elif query.data.startswith('sms_pais_'): await sms_country_selected(update, context)
     elif query.data == 'sms_back':
@@ -1644,7 +1637,7 @@ def main():
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 40.1 - SMS con Filtro Real).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 40.2 - SMS Optimizado).")
     try:
         app.run_polling()
     except Exception as e:
