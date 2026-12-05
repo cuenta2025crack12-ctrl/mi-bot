@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 40.2 - SMS Ultra Optimizado (Caché + Búsqueda Rápida + 3 min + ignorant)
+Versión 40.3 - SMS Ultra Optimizado (Caché + Recolección Horaria + Comandos de Consulta)
 """
 
 import re
@@ -66,7 +66,6 @@ cola_descargas = asyncio.Queue()
 archivos_audio = {}
 
 # ============ CACHÉ SMS ============
-# Estructura: { "plataforma_pais": {"data": (limpios, hist), "timestamp": time} }
 cache_sms = {}
 CACHE_TTL = 600 # 10 minutos
 
@@ -95,6 +94,13 @@ def init_db():
         c.execute('''CREATE TABLE IF NOT EXISTS rate_limit (usuario_id INTEGER, timestamp REAL)''')
         c.execute('''CREATE TABLE IF NOT EXISTS bin_cache (bin TEXT PRIMARY KEY, info TEXT, fecha_actualizacion TEXT)''')
         c.execute('''CREATE TABLE IF NOT EXISTS numeros_usados (numero TEXT PRIMARY KEY, fecha TEXT)''')
+        c.execute('''CREATE TABLE IF NOT EXISTS sms_limpios (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        numero TEXT,
+                        pais TEXT,
+                        plataforma TEXT,
+                        fecha_recoleccion TEXT,
+                        reportado INTEGER DEFAULT 0)''')
         conn.commit()
     except Exception as e: print(f"Error DB: {e}")
     finally:
@@ -396,7 +402,6 @@ async def sms_platform_selected(update: Update, context: ContextTypes.DEFAULT_TY
     if plataforma not in PLATAFORMAS_PATRONES: return await query.edit_message_text("❌ Plataforma inválida.")
     context.user_data['sms_plataforma'] = plataforma
 
-    # --- LÓGICA DE CACHÉ ---
     cache_key = f"{plataforma}_paises"
     if cache_key in cache_sms and (time.time() - cache_sms[cache_key]['timestamp'] < CACHE_TTL):
         paises_disponibles = cache_sms[cache_key]['data']
@@ -413,7 +418,6 @@ async def sms_platform_selected(update: Update, context: ContextTypes.DEFAULT_TY
                     numeros = client.get_numbers(country_name=pais) or []
                     if not numeros: return pais, 0
                     
-                    # SOLO REVISAMOS LOS PRIMEROS 3 NÚMEROS
                     numeros_limpios = 0
                     for item in numeros[:3]:
                         num = _extraer_numero(item)
@@ -438,7 +442,6 @@ async def sms_platform_selected(update: Update, context: ContextTypes.DEFAULT_TY
                     pais, cant_limpios = res
                     if cant_limpios > 0: paises_disponibles.append((pais, cant_limpios))
 
-            # Guardar en caché
             cache_sms[cache_key] = {'data': paises_disponibles, 'timestamp': time.time()}
 
         except Exception as e: 
@@ -545,7 +548,6 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
     inicio_escucha = time.time()
     mensajes_enviados = set()
 
-    # --- 3 MINUTOS DE ESCUCHA (180 segundos) ---
     while time.time() - inicio_escucha < 180:
         sesion = sesiones_sms.get(user_id)
         if not sesion or sesion.get("task") is not asyncio.current_task(): break
@@ -605,26 +607,77 @@ async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio,
             )
         except: pass
 
-# ============ MONITOR DE NÚMEROS NUEVOS ============
+# ============ NUEVOS COMANDOS DE CONSULTA SMS ============
+async def sms_nuevos_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not es_owner(user.id): return await update.message.reply_text("❌ Solo el Owner puede usar este comando.")
+    
+    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+    c.execute("SELECT numero, pais, plataforma FROM sms_limpios WHERE reportado = 0")
+    rows = c.fetchall(); conn.close()
+    
+    if not rows:
+        return await update.message.reply_text("📭 No hay números nuevos recolectados en la última hora.")
+        
+    agrupados = defaultdict(list)
+    for num, pais, plat in rows:
+        agrupados[plat].append((num, pais))
+        
+    texto = f"📱 <b>{NOMBRE_BOT} | Números Recolectados (Última Hora)</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+    for plat, nums in agrupados.items():
+        texto += f"🛒 <b>{plat}</b>\n"
+        for n, p in nums:
+            texto += f"  ➤ `{n}` ({p})\n"
+    texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n⏳ <b>Total:</b> {len(rows)} números limpios."
+    
+    await update.message.reply_text(texto, parse_mode='HTML')
+
+async def sms_todos_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not es_owner(user.id): return await update.message.reply_text("❌ Solo el Owner puede usar este comando.")
+    
+    conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+    c.execute("SELECT numero, pais, plataforma FROM sms_limpios")
+    rows = c.fetchall(); conn.close()
+    
+    if not rows:
+        return await update.message.reply_text("📭 No hay números guardados en la base de datos.")
+        
+    agrupados = defaultdict(list)
+    for num, pais, plat in rows:
+        agrupados[plat].append((num, pais))
+        
+    texto = f"📊 <b>{NOMBRE_BOT} | Todos los Números Limpios</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+    for plat, nums in agrupados.items():
+        texto += f"🛒 <b>{plat}</b>\n"
+        for n, p in nums:
+            texto += f"  ➤ `{n}` ({p})\n"
+    texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n✅ <b>Total acumulado:</b> {len(rows)} números."
+    
+    await update.message.reply_text(texto, parse_mode='HTML')
+
+# ============ MONITOR DE NÚMEROS (RECOLECCIÓN HORARIA) ============
 async def monitor_nuevos_numeros(app):
     await asyncio.sleep(10) 
+    ultimo_reporte = time.time()
+    
     while True:
         try:
-            print("🔍 Revisando números nuevos...")
+            print("🔍 Recolectando números nuevos...")
             client = TempNumberClient()
             loop = asyncio.get_running_loop()
             
-            paises = ["United States", "United Kingdom"]
+            paises = ["United States", "United Kingdom", "Canada"]
             plataformas = ["Amazon", "Instagram"] 
+            
+            conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
             
             for pais in paises:
                 for plataforma in plataformas:
                     def revisar():
                         try:
                             nums = client.get_numbers(country_name=pais) or []
-                            limpios = 0
-                            con_historial = {}
-                            
+                            encontrados = []
                             for item in nums[:5]:
                                 num = _extraer_numero(item)
                                 if not num or numero_ya_usado(num): continue
@@ -635,34 +688,64 @@ async def monitor_nuevos_numeros(app):
                                     for p in PLATAFORMAS_PATRONES:
                                         if any(_sms_coincide_plataforma(m, p) for m in hist):
                                             tiene_historial = True
-                                            con_historial[p] = con_historial.get(p, 0) + 1
                                             break
                                     
                                     if not tiene_historial:
-                                        limpios += 1
+                                        encontrados.append(num)
                                 except: pass
-                            return limpios, con_historial
-                        except: return 0, {}
+                            return encontrados
+                        except: return []
                     
-                    limpios, con_hist = await loop.run_in_executor(None, revisar)
+                    limpios = await loop.run_in_executor(None, revisar)
                     
-                    if limpios > 0 or con_hist:
-                        mensaje = f"🔔 <b>Reporte de Números ({pais})</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                        if limpios > 0:
-                            mensaje += f"✅ <b>Limpios:</b> {limpios} (Sin historial)\n"
-                        if con_hist:
-                            mensaje += f"⚠️ <b>Con historial:</b>\n"
-                            for p, c in con_hist.items():
-                                mensaje += f"  • {p}: {c}\n"
-                        mensaje += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>"
-                        
-                        try:
-                            await app.bot.send_message(chat_id=OWNER_ID, text=mensaje, parse_mode='HTML')
-                        except: pass
+                    for num in limpios:
+                        c.execute("SELECT id FROM sms_limpios WHERE numero = ?", (num,))
+                        if not c.fetchone():
+                            c.execute("INSERT INTO sms_limpios (numero, pais, plataforma, fecha_recoleccion, reportado) VALUES (?, ?, ?, ?, 0)", 
+                                      (num, pais, plataforma, datetime.now().isoformat()))
+                            guardar_numero_usado(num) 
+            
+            conn.commit()
+            
+            if time.time() - ultimo_reporte >= 3600:
+                c.execute("SELECT pais, plataforma, numero FROM sms_limpios WHERE reportado = 0")
+                nuevos = c.fetchall()
+                
+                if nuevos:
+                    resumen = defaultdict(int)
+                    listado = defaultdict(list)
+                    for p, plat, n in nuevos:
+                        resumen[p] += 1
+                        listado[plat].append((n, p))
+                    
+                    texto = f"🔔 <b>Reporte Horario de Números Nuevos</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                    for p, cant in resumen.items():
+                        texto += f"🌍 {p} | Nuevos: {cant}\n"
+                    texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                    
+                    for plat, nums in listado.items():
+                        texto += f"✅ <b>Limpios para {plat}:</b>\n"
+                        for n, p in nums[:10]:
+                            texto += f"`{n}` ({p})\n"
+                        if len(nums) > 10:
+                            texto += f"... y {len(nums)-10} más.\n"
+                        texto += "\n"
+                    
+                    texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n💡 <i>Usa /sms_todos para ver el historial completo.</i>"
+                    
+                    try:
+                        await app.bot.send_message(chat_id=OWNER_ID, text=texto, parse_mode='HTML')
+                        c.execute("UPDATE sms_limpios SET reportado = 1 WHERE reportado = 0")
+                        conn.commit()
+                    except Exception as e: print(f"Error reporte: {e}")
+                
+                ultimo_reporte = time.time()
+            
+            conn.close()
         except Exception as e:
             print(f"Error en monitor: {e}")
         
-        await asyncio.sleep(1800)
+        await asyncio.sleep(900)
 
 # ============ CREADOR DE CUENTAS / COOKIES AMAZON ============
 def cerrar_driver(driver):
@@ -1527,6 +1610,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "1️⃣9️⃣ `/user` - Buscar Usuario en Redes\n"
             "2️⃣0️⃣ `/exif` - Metadatos de Foto\n"
             "2️⃣1️⃣ `/amz_cookie` - Crear Cuenta/Cookie Amazon\n"
+            "2️⃣2️⃣ `/sms_nuevos` - Ver nuevos de la hora (Owner)\n"
+            "2️⃣3️⃣ `/sms_todos` - Ver todos los limpios (Owner)\n"
             "<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             "💡 <i>Página 2 de 2</i>"
         )
@@ -1535,7 +1620,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except: pass
 
     elif query.data == 'btn_back_main':
-        caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 21\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
+        caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 23\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
         keyboard = [[InlineKeyboardButton("⚡ Gateways", callback_data='menu_gateways', api_kwargs={"style": "primary"}), InlineKeyboardButton("⚙️ Tools", callback_data='menu_tools', api_kwargs={"style": "primary"})], [InlineKeyboardButton("📈 Updates ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"})]]
         if es_admin(user.id): keyboard.append([InlineKeyboardButton("👑 Panel de Control", callback_data='owner_panel', api_kwargs={"style": "danger"})])
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
@@ -1584,13 +1669,15 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'user': await user_search_cmd(update, context)
         elif cmd == 'exif': await exif_cmd(update, context)
         elif cmd == 'amz_cookie': await amz_cookie_cmd(update, context)
+        elif cmd == 'sms_nuevos': await sms_nuevos_cmd(update, context)
+        elif cmd == 'sms_todos': await sms_todos_cmd(update, context)
 
 # ============ ARRANQUE ============
 async def post_init(application: Application) -> None:
     asyncio.create_task(descargar_worker())
     asyncio.create_task(monitor_nuevos_numeros(application))
     print("✅ Worker de descargas iniciado.")
-    print("✅ Monitor de números iniciado.")
+    print("✅ Monitor de números iniciado (Recolección horaria).")
 
 def main():
     init_db()
@@ -1632,12 +1719,14 @@ def main():
     app.add_handler(CommandHandler("user", user_search_cmd))
     app.add_handler(CommandHandler("exif", exif_cmd))
     app.add_handler(CommandHandler("amz_cookie", amz_cookie_cmd))
+    app.add_handler(CommandHandler("sms_nuevos", sms_nuevos_cmd))
+    app.add_handler(CommandHandler("sms_todos", sms_todos_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 40.2 - SMS Optimizado).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 40.3 - Recolección Horaria).")
     try:
         app.run_polling()
     except Exception as e:
