@@ -754,10 +754,24 @@ def cerrar_driver(driver):
     except: pass
 
 def buscar_chromedriver():
+    """Busca el binario de chromedriver en rutas típicas de Debian/Render."""
+    # 1. Intentar en el PATH
     ruta = shutil.which("chromedriver")
-    if ruta: return ruta
-    for p in ("/usr/bin/chromedriver", "/usr/local/bin/chromedriver", "/usr/lib/chromium/chromedriver"):
-        if os.path.exists(p): return p
+    if ruta: 
+        return ruta
+    
+    # 2. Rutas exactas donde Debian instala chromium-driver
+    rutas_debian = [
+        "/usr/bin/chromedriver",
+        "/usr/lib/chromium/chromedriver",
+        "/usr/lib/chromium-browser/chromedriver",
+        "/usr/local/bin/chromedriver"
+    ]
+    
+    for p in rutas_debian:
+        if os.path.exists(p): 
+            return p
+            
     return None
 
 def buscar_chromium():
