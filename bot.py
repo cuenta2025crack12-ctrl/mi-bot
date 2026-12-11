@@ -756,7 +756,7 @@ def cerrar_driver(driver):
 # --- FUNCIÓN SÍNCRONA (SE EJECUTA EN HILO) ---
 def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_limpio, nombre, apellido, password, calle, ciudad, estado, zip_code, texto_datos):
     chat_id = update.effective_chat.id
-    loop = bucle_principal  # <--- Usamos la variable global
+    loop = bucle_principal
     if loop is None:
         print("Error: El bucle principal no está inicializado.")
         return
@@ -781,20 +781,29 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
         try:
             driver_path = ChromeDriverManager(chrome_type=ChromeType.CHROMIUM).install()
             service = Service(driver_path)
+            print(f"✅ Chromedriver encontrado en: {driver_path}")
         except Exception as e:
-            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>Error al descargar chromedriver:</b> {e}", parse_mode='HTML'), loop)
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"❌ <b>Error al descargar chromedriver:</b> {e}", parse_mode='HTML'), loop)
             return
 
-        # --- FORZAR RUTA DE CHROMIUM ---
+        # --- FORZAR RUTAS EXACTAS ---
         chromium_path = "/usr/bin/chromium"
+        print(f"🔍 Buscando Chromium en: {chromium_path} -> Existe: {os.path.exists(chromium_path)}")
+        
         if not os.path.exists(chromium_path):
-            chromium_path = shutil.which("chromium-browser") or shutil.which("google-chrome")
+            # Intentar con otros nombres
+            for p in ["/usr/bin/chromium-browser", "/usr/bin/google-chrome"]:
+                if os.path.exists(p):
+                    chromium_path = p
+                    print(f"✅ Encontrado en ruta alternativa: {chromium_path}")
+                    break
+            
+            if not os.path.exists(chromium_path):
+                print("❌ No se encontró Chromium en ninguna ruta.")
+                asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="❌ <b>Error: No se encontró el navegador Chromium en el servidor.</b>", parse_mode='HTML'), loop)
+                return
 
-        if chromium_path and os.path.exists(chromium_path):
-            options.binary_location = str(chromium_path)
-        else:
-            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>Error: No se encontró el navegador Chromium en el servidor.</b>", parse_mode='HTML'), loop)
-            return
+        options.binary_location = str(chromium_path)
 
         driver = uc.Chrome(
             options=options,
