@@ -978,7 +978,7 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"➤ <b>Número:</b> <code>{numero_amazon}</code>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         )
-        await msg.edit_text(f"{texto_datos}\n⏳ Lanzando navegador en segundo plano...")
+        await msg.edit_text(f"{texto_datos}\n⏳ Lanzando navegador en segundo plano...", parse_mode='HTML')
 
         # LANZAR HILO
         threading.Thread(
