@@ -772,6 +772,11 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
         from webdriver_manager.core.os_manager import ChromeType
 
         options = uc.ChromeOptions()
+        options.add_argument('--disable-extensions')
+options.add_argument('--disable-software-rasterizer')
+options.add_argument('--disable-features=VizDisplayCompositor')
+options.add_argument('--blink-settings=imagesEnabled=false') # Desactiva imágenes para ahorrar RAM
+options.add_argument('--single-process') # Puede ayudar en servidores pequeños
         options.add_argument('--headless=new')
         options.add_argument('--no-sandbox')
         options.add_argument('--disable-dev-shm-usage')
@@ -812,7 +817,13 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
         )
         
         # --- IR A LA PÁGINA DE REGISTRO DE ESPAÑA (amazon.es) ---
-        driver.get("https://www.amazon.es/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.es%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=esflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
+        driver.set_page_load_timeout(30) # 30 segundos máximo para cargar
+try:
+    driver.get("https://www.amazon.es/...")
+except Exception as e:
+    cerrar_driver(driver)
+    asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="❌ <b>Error: Amazon tardó demasiado en cargar (Timeout).</b>\nEs probable que la IP de Render esté bloqueada.", parse_mode='HTML'), loop)
+    return
         
         wait = WebDriverWait(driver, 15)
         
