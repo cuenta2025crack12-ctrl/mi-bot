@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 41.1 - Amazon Cookie (España + Dirección USA + Captcha Interactivo)
+Versión 41.2 - Amazon Cookie (España + IP USA + webdriver-manager) + Recolección SMS
 """
 
 import re
@@ -756,21 +756,6 @@ def cerrar_driver(driver):
         if driver is not None: driver.quit()
     except: pass
 
-def buscar_chromedriver():
-    ruta = shutil.which("chromedriver")
-    if ruta: return ruta
-    for p in ("/usr/bin/chromedriver", "/usr/local/bin/chromedriver", "/usr/lib/chromium/chromedriver"):
-        if os.path.exists(p): return p
-    return None
-
-def buscar_chromium():
-    for nombre in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
-        ruta = shutil.which(nombre)
-        if ruta: return ruta
-    for p in ("/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"):
-        if os.path.exists(p): return p
-    return None
-
 # --- FUNCIÓN SÍNCRONA (SE EJECUTA EN HILO) ---
 def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apellido, password, calle, ciudad, estado, zip_code, texto_datos):
     chat_id = update.effective_chat.id
@@ -782,6 +767,9 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apel
         from selenium.webdriver.common.by import By
         from selenium.webdriver.support.ui import WebDriverWait
         from selenium.webdriver.support import expected_conditions as EC
+        from selenium.webdriver.chrome.service import Service
+        from webdriver_manager.chrome import ChromeDriverManager
+        from webdriver_manager.core.os_manager import ChromeType
 
         options = uc.ChromeOptions()
         options.add_argument('--headless=new')
@@ -790,34 +778,37 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apel
         options.add_argument('--disable-gpu')
         options.add_argument('--window-size=1280,800')
         
-        chromedriver_path = buscar_chromedriver()
-        chromium_path = buscar_chromium()
-
-        if not chromedriver_path:
-            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>No se encontró chromedriver.</b>", parse_mode='HTML'), loop)
+        # --- SOLUCIÓN: Usar webdriver-manager para descargar el driver ---
+        try:
+            driver_path = ChromeDriverManager(chrome_type=ChromeType.CHROMIUM).install()
+            service = Service(driver_path)
+        except Exception as e:
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>Error al descargar chromedriver:</b> {e}", parse_mode='HTML'), loop)
             return
 
-        if chromium_path:
+        chromium_path = shutil.which("chromium") or shutil.which("chromium-browser") or "/usr/bin/chromium"
+        if os.path.exists(chromium_path):
             options.binary_location = chromium_path
 
         driver = uc.Chrome(
             options=options,
-            driver_executable_path=chromedriver_path,
-            browser_executable_path=chromium_path
+            service=service,
+            browser_executable_path=chromium_path if os.path.exists(chromium_path) else None
         )
+        # ------------------------------------------------------------------
         
         # --- IR A LA PÁGINA DE REGISTRO DE ESPAÑA (amazon.es) ---
         driver.get("https://www.amazon.es/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.es%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=esflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
         
         wait = WebDriverWait(driver, 15)
         
-        # 1. Verificar si hay Captcha de entrada (Bot check)
+        # 1. Verificar Captcha
         if "Sorry, we just need to make sure" in driver.page_source or "introduce los caracteres" in driver.page_source.lower():
             captcha_path = f"captcha_{chat_id}.png"
             driver.save_screenshot(captcha_path)
             
             with open(captcha_path, 'rb') as f:
-                asyncio.run_coroutine_threadsafe(context.bot.send_photo(chat_id=chat_id, photo=InputFile(f), caption="⚠️ <b>Amazon pide un Captcha.</b>\nPor favor, escribe el texto que ves en la imagen en el chat.", parse_mode='HTML'), loop)
+                asyncio.run_coroutine_threadsafe(context.bot.send_photo(chat_id=chat_id, photo=InputFile(f), caption="⚠️ <b>Amazon pide un Captcha.</b>\nEscribe el texto de la imagen en el chat.", parse_mode='HTML'), loop)
             
             os.remove(captcha_path)
             
@@ -847,20 +838,8 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apel
         # 2. Llenar formulario
         wait.until(EC.presence_of_element_located((By.ID, "ap_customer_name"))).send_keys(f"{nombre} {apellido}")
         
-        # El campo de teléfono en amazon.es puede venir con el prefijo +34 por defecto.
-        # Vamos a intentar escribir el número de USA (+1) directamente.
         try:
-            # A veces hay un selector de país antes del número
-            try:
-                from selenium.webdriver.support.ui import Select
-                selector_pais = Select(driver.find_element(By.ID, "auth-country-picker"))
-                selector_pais.select_by_value("US")
-                time.sleep(1)
-            except:
-                pass # Si no hay selector, ignorar
-
             campo_telefono = driver.find_element(By.ID, "ap_phone_number")
-            campo_telefono.clear()
             campo_telefono.send_keys(num_amazon_limpio)
         except:
             try:
@@ -1803,7 +1782,7 @@ def main():
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, recibir_captcha))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 41.1 - España/IP USA).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 41.2 - webdriver-manager).")
     try:
         app.run_polling()
     except Exception as e:
