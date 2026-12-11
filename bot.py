@@ -752,15 +752,12 @@ def cerrar_driver(driver):
     try:
         if driver is not None: driver.quit()
     except: pass
-
 def buscar_chromedriver():
     """Busca el binario de chromedriver en rutas típicas de Debian/Render."""
-    # 1. Intentar en el PATH
     ruta = shutil.which("chromedriver")
     if ruta: 
         return ruta
     
-    # 2. Rutas exactas donde Debian instala chromium-driver
     rutas_debian = [
         "/usr/bin/chromedriver",
         "/usr/lib/chromium/chromedriver",
@@ -775,6 +772,7 @@ def buscar_chromedriver():
     return None
 
 def buscar_chromium():
+    """Busca el binario del navegador Chromium."""
     for nombre in ("chromium", "chromium-browser", "google-chrome", "google-chrome-stable"):
         ruta = shutil.which(nombre)
         if ruta: return ruta
@@ -805,6 +803,7 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     driver = None
 
     try:
+        # 1. BUSCAR NÚMERO TEMPORAL (USA)
         client = TempNumberClient()
         loop = asyncio.get_running_loop()
         pais_num = "United States"
@@ -838,42 +837,42 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         )
 
-        # --- INICIO DE LA SOLUCIÓN FORZADA ---
-import undetected_chromedriver as uc
-from selenium.webdriver.common.by import By
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
+        # 2. INICIAR SELENIUM
+        import undetected_chromedriver as uc
+        from selenium.webdriver.common.by import By
+        from selenium.webdriver.support.ui import WebDriverWait
+        from selenium.webdriver.support import expected_conditions as EC
 
-options = uc.ChromeOptions()
-options.add_argument('--headless=new')
-options.add_argument('--no-sandbox')
-options.add_argument('--disable-dev-shm-usage')
-options.add_argument('--disable-gpu')
-options.add_argument('--window-size=1280,800')
-
-await msg.edit_text("⏳ Abriendo navegador y navegando a Amazon...")
-
-# Rutas fijas donde Debian instala los binarios
-chromium_path = "/usr/bin/chromium"
-chromedriver_path = "/usr/bin/chromedriver"
-
-# Verificamos que realmente existan
-if not os.path.exists(chromium_path) or not os.path.exists(chromedriver_path):
-    return await msg.edit_text(f"{texto_datos}\n❌ <b>Error: No se encuentran los binarios en el sistema.</b>\nRuta esperada: {chromedriver_path}", parse_mode='HTML')
-
-driver = None
-try:
-    # Le pasamos las rutas exactas a undetected_chromedriver
-    driver = uc.Chrome(
-        options=options,
-        driver_executable_path=chromedriver_path,
-        browser_executable_path=chromium_path
-    )
-except Exception as e:
-    cerrar_driver(driver)
-    return await msg.edit_text(f"{texto_datos}\n❌ <b>Error al iniciar el navegador:</b> {e}", parse_mode='HTML')
-# --- FIN DE LA SOLUCIÓN FORZADA ---
+        options = uc.ChromeOptions()
+        options.add_argument('--headless=new')
+        options.add_argument('--no-sandbox')
+        options.add_argument('--disable-dev-shm-usage')
+        options.add_argument('--disable-gpu')
+        options.add_argument('--window-size=1280,800')
         
+        await msg.edit_text("⏳ Abriendo navegador y navegando a Amazon...")
+
+        # Usamos las funciones de búsqueda que recuperamos arriba
+        chromedriver_path = buscar_chromedriver()
+        chromium_path = buscar_chromium()
+
+        if not chromedriver_path:
+            return await msg.edit_text(f"{texto_datos}\n❌ <b>No se encontró chromedriver en el servidor.</b>", parse_mode='HTML')
+
+        if chromium_path:
+            options.binary_location = chromium_path
+
+        try:
+            driver = uc.Chrome(
+                options=options,
+                driver_executable_path=chromedriver_path,
+                browser_executable_path=chromium_path
+            )
+        except Exception as e:
+            cerrar_driver(driver)
+            return await msg.edit_text(f"{texto_datos}\n❌ <b>Error al iniciar el navegador:</b> {e}", parse_mode='HTML')
+        
+        # Ir a la página de registro de Amazon US
         driver.get("https://www.amazon.com/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=usflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
         
         wait = WebDriverWait(driver, 15)
@@ -884,8 +883,10 @@ except Exception as e:
 
         await msg.edit_text("⏳ Llenando formulario de registro (usando teléfono)...")
         
+        # Llenar Nombre
         wait.until(EC.presence_of_element_located((By.ID, "ap_customer_name"))).send_keys(f"{nombre} {apellido}")
         
+        # Intentar buscar el campo de teléfono en lugar del correo
         try:
             campo_telefono = driver.find_element(By.ID, "ap_phone_number")
             campo_telefono.send_keys(num_amazon_limpio)
@@ -900,13 +901,17 @@ except Exception as e:
                 cerrar_driver(driver)
                 return await msg.edit_text(f"{texto_datos}\n❌ <b>Amazon no permite registrarse solo con teléfono directamente.</b>", parse_mode='HTML')
 
+        # Llenar Passwords
         driver.find_element(By.ID, "ap_password").send_keys(password)
         driver.find_element(By.ID, "ap_password_check").send_keys(password)
+        
+        # Click en Continuar
         driver.find_element(By.ID, "continue").click()
         
         await msg.edit_text("⏳ Esperando que Amazon envíe el SMS al número...")
         time.sleep(5)
         
+        # 3. ESPERAR EL SMS CON EL OTP
         otp_code = None
         intentos_sms = 0
         while intentos_sms < 12:
@@ -930,6 +935,7 @@ except Exception as e:
             cerrar_driver(driver)
             return await msg.edit_text(f"{texto_datos}\n❌ <b>No llegó el SMS de Amazon a tiempo.</b>", parse_mode='HTML')
 
+        # 4. INGRESAR EL OTP EN AMAZON
         await msg.edit_text(f"⏳ ¡SMS recibido! (OTP: {otp_code}). Ingresándolo en Amazon...")
         try:
             campo_otp = wait.until(EC.presence_of_element_located((By.ID, "auth-mfa-otpcode")))
@@ -937,6 +943,7 @@ except Exception as e:
             driver.find_element(By.ID, "auth-signin-button").click()
             time.sleep(5)
             
+            # Extraer Cookies
             cookies = driver.get_cookies()
             cookie_string = "; ".join([f"{c['name']}={c['value']}" for c in cookies])
             cerrar_driver(driver)
