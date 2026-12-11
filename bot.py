@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 40.3 - SMS Ultra Optimizado (Caché + Recolección Horaria + Comandos de Consulta)
+Versión 41.0 - Amazon Cookie con Captcha Interactivo (Threading)
 """
 
 import re
@@ -67,7 +67,10 @@ archivos_audio = {}
 
 # ============ CACHÉ SMS ============
 cache_sms = {}
-CACHE_TTL = 600 # 10 minutos
+CACHE_TTL = 600
+
+# ============ CAPTCHA GLOBAL ============
+captchas_pendientes = {}
 
 # ============ SERVIDOR WEB ============
 web_app = Flask(__name__)
@@ -747,7 +750,7 @@ async def monitor_nuevos_numeros(app):
         
         await asyncio.sleep(900)
 
-# ============ CREADOR DE CUENTAS / COOKIES AMAZON ============
+# ============ CREADOR DE CUENTAS / COOKIES AMAZON CON CAPTCHA ============
 def cerrar_driver(driver):
     try:
         if driver is not None: driver.quit()
@@ -768,13 +771,167 @@ def buscar_chromium():
         if os.path.exists(p): return p
     return None
 
+# --- FUNCIÓN SÍNCRONA (SE EJECUTA EN HILO) ---
+def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apellido, password, calle, ciudad, estado, zip_code, texto_datos):
+    chat_id = update.effective_chat.id
+    loop = context.application.loop
+    driver = None
+
+    try:
+        import undetected_chromedriver as uc
+        from selenium.webdriver.common.by import By
+        from selenium.webdriver.support.ui import WebDriverWait
+        from selenium.webdriver.support import expected_conditions as EC
+
+        options = uc.ChromeOptions()
+        options.add_argument('--headless=new')
+        options.add_argument('--no-sandbox')
+        options.add_argument('--disable-dev-shm-usage')
+        options.add_argument('--disable-gpu')
+        options.add_argument('--window-size=1280,800')
+        
+        chromedriver_path = buscar_chromedriver()
+        chromium_path = buscar_chromium()
+
+        if not chromedriver_path:
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>No se encontró chromedriver.</b>", parse_mode='HTML'), loop)
+            return
+
+        if chromium_path:
+            options.binary_location = chromium_path
+
+        driver = uc.Chrome(
+            options=options,
+            driver_executable_path=chromedriver_path,
+            browser_executable_path=chromium_path
+        )
+        
+        driver.get("https://www.amazon.com/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=usflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
+        
+        wait = WebDriverWait(driver, 15)
+        
+        # 1. Verificar si hay Captcha de entrada (Bot check)
+        if "Sorry, we just need to make sure" in driver.page_source:
+            # Enviar screenshot del captcha
+            captcha_path = f"captcha_{chat_id}.png"
+            driver.save_screenshot(captcha_path)
+            
+            with open(captcha_path, 'rb') as f:
+                asyncio.run_coroutine_threadsafe(context.bot.send_photo(chat_id=chat_id, photo=InputFile(f), caption="⚠️ <b>Amazon pide un Captcha.</b>\nPor favor, escribe el texto que ves en la imagen en el chat.", parse_mode='HTML'), loop)
+            
+            os.remove(captcha_path)
+            
+            # Esperar respuesta
+            captchas_pendientes[chat_id] = {"event": threading.Event(), "solucion": None}
+            captchas_pendientes[chat_id]["event"].wait(timeout=120) # 2 minutos max
+            
+            solucion = captchas_pendientes[chat_id]["solucion"]
+            del captchas_pendientes[chat_id]
+            
+            if not solucion:
+                cerrar_driver(driver)
+                asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="❌ Tiempo de espera agotado para el Captcha.", parse_mode='HTML'), loop)
+                return
+                
+            # Escribir solucion
+            try:
+                campo_captcha = driver.find_element(By.ID, "captchacharacters")
+                campo_captcha.send_keys(solucion)
+                driver.find_element(By.XPATH, "//button[@type='submit']").click()
+                time.sleep(5)
+            except Exception as e:
+                cerrar_driver(driver)
+                asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"❌ Error al enviar el Captcha: {e}", parse_mode='HTML'), loop)
+                return
+
+        asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="⏳ Llenando formulario...", parse_mode='HTML'), loop)
+        
+        # 2. Llenar formulario
+        wait.until(EC.presence_of_element_located((By.ID, "ap_customer_name"))).send_keys(f"{nombre} {apellido}")
+        
+        try:
+            campo_telefono = driver.find_element(By.ID, "ap_phone_number")
+            campo_telefono.send_keys(num_amazon_limpio)
+        except:
+            try:
+                link_telefono = driver.find_element(By.ID, "auth-show-password")
+                link_telefono.click()
+                time.sleep(2)
+                campo_telefono = driver.find_element(By.ID, "ap_phone_number")
+                campo_telefono.send_keys(num_amazon_limpio)
+            except:
+                cerrar_driver(driver)
+                asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>Amazon no permite registrarse solo con teléfono.</b>", parse_mode='HTML'), loop)
+                return
+
+        driver.find_element(By.ID, "ap_password").send_keys(password)
+        driver.find_element(By.ID, "ap_password_check").send_keys(password)
+        driver.find_element(By.ID, "continue").click()
+        
+        asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="⏳ Esperando SMS de Amazon...", parse_mode='HTML'), loop)
+        time.sleep(5)
+        
+        # 3. Esperar OTP
+        otp_code = None
+        intentos_sms = 0
+        while intentos_sms < 12:
+            try:
+                msgs = client.get_messages(numero_amazon) or []
+                for m in msgs:
+                    cuerpo = str(m.get("Messagebody", ""))
+                    if "amazon" in str(m.get("FromNumber", "")).lower() or "amazon" in cuerpo.lower():
+                        match = re.search(r'\b(\d{4,6})\b', cuerpo)
+                        if match: 
+                            otp_code = match.group(1)
+                            break
+                if otp_code: break
+            except: pass
+            time.sleep(10)
+            intentos_sms += 1
+            
+        if not otp_code:
+            cerrar_driver(driver)
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>No llegó el SMS a tiempo.</b>", parse_mode='HTML'), loop)
+            return
+
+        # 4. Ingresar OTP
+        asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"⏳ SMS recibido (OTP: {otp_code}). Verificando...", parse_mode='HTML'), loop)
+        try:
+            campo_otp = wait.until(EC.presence_of_element_located((By.ID, "auth-mfa-otpcode")))
+            campo_otp.send_keys(otp_code)
+            driver.find_element(By.ID, "auth-signin-button").click()
+            time.sleep(5)
+            
+            # 5. Extraer cookies
+            cookies = driver.get_cookies()
+            cookie_string = "; ".join([f"{c['name']}={c['value']}" for c in cookies])
+            cerrar_driver(driver)
+            
+            cookie_mostrar = cookie_string[:3800] + "..." if len(cookie_string) > 3800 else cookie_string
+            
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(
+                chat_id=chat_id,
+                text=f"{texto_datos}\n✅ <b>¡CUENTA CREADA!</b>\nAquí tienes las cookies:\n\n<code>{cookie_mostrar}</code>",
+                parse_mode='HTML'
+            ), loop)
+            
+        except Exception as e:
+            cerrar_driver(driver)
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>Error al ingresar OTP:</b> {e}", parse_mode='HTML'), loop)
+
+    except Exception as e:
+        cerrar_driver(driver)
+        asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"❌ Error crítico: {e}", parse_mode='HTML'), loop)
+
+
+# --- COMANDO PRINCIPAL (LANZA EL HILO) ---
 async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
     if not SMS_DISPONIBLE: return await update.message.reply_text("❌ El servicio de SMS no está disponible.")
     
-    msg = await update.message.reply_text("⏳ Iniciando navegador y buscando número de USA para Amazon... (Esto puede tardar 2-3 min).")
+    msg = await update.message.reply_text("⏳ Iniciando proceso de registro (Captcha Interactivo)...")
 
     from faker import Faker
     fake = Faker('en_US')
@@ -788,10 +945,7 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     zip_code = fake.zipcode()
 
     texto_datos = ""
-    driver = None
-
     try:
-        # 1. BUSCAR NÚMERO TEMPORAL (USA)
         client = TempNumberClient()
         loop = asyncio.get_running_loop()
         pais_num = "United States"
@@ -813,151 +967,39 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             
         guardar_numero_usado(numero_amazon)
         
+        # Necesitamos el número limpio para el hilo
         num_amazon_limpio = numero_amazon.replace('+', '').replace(' ', '').replace('-', '')
 
         texto_datos = (
-            f"📦 <b>Datos Generados (Registro por Teléfono)</b>\n"
+            f"📦 <b>Datos Generados</b>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"➤ <b>Nombre:</b> {nombre} {apellido}\n"
             f"➤ <b>Pass:</b> <code>{password}</code>\n"
             f"➤ <b>Número:</b> <code>{numero_amazon}</code>\n"
-            f"➤ <b>Dirección:</b> {calle}, {ciudad}, {estado} {zip_code}\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         )
+        await msg.edit_text(f"{texto_datos}\n⏳ Lanzando navegador en segundo plano...")
 
-        # 2. INICIAR SELENIUM
-        import undetected_chromedriver as uc
-        from selenium.webdriver.common.by import By
-        from selenium.webdriver.support.ui import WebDriverWait
-        from selenium.webdriver.support import expected_conditions as EC
-
-        options = uc.ChromeOptions()
-        options.add_argument('--headless=new')
-        options.add_argument('--no-sandbox')
-        options.add_argument('--disable-dev-shm-usage')
-        options.add_argument('--disable-gpu')
-        options.add_argument('--window-size=1280,800')
-        
-        await msg.edit_text("⏳ Abriendo navegador y navegando a Amazon...")
-
-        # Buscar chromedriver en las rutas exactas
-        chromedriver_path = buscar_chromedriver()
-        chromium_path = buscar_chromium()
-
-        if not chromedriver_path:
-            return await msg.edit_text(f"{texto_datos}\n❌ <b>No se encontró chromedriver en el servidor.</b>", parse_mode='HTML')
-
-        if chromium_path:
-            options.binary_location = chromium_path
-
-        try:
-            driver = uc.Chrome(
-                options=options,
-                driver_executable_path=chromedriver_path,
-                browser_executable_path=chromium_path
-            )
-        except Exception as e:
-            cerrar_driver(driver)
-            return await msg.edit_text(f"{texto_datos}\n❌ <b>Error al iniciar el navegador:</b> {e}", parse_mode='HTML')
-        
-        # Ir a la página de registro de Amazon US
-        driver.get("https://www.amazon.com/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=usflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
-        
-        wait = WebDriverWait(driver, 15)
-        
-        if "Sorry, we just need to make sure" in driver.page_source:
-            cerrar_driver(driver)
-            return await msg.edit_text(f"{texto_datos}\n❌ <b>Amazon bloqueó la IP de Render (Anti-Bot).</b>", parse_mode='HTML')
-
-        await msg.edit_text("⏳ Llenando formulario de registro (usando teléfono)...")
-        
-        # Llenar Nombre
-        wait.until(EC.presence_of_element_located((By.ID, "ap_customer_name"))).send_keys(f"{nombre} {apellido}")
-        
-        # Intentar buscar el campo de teléfono en lugar del correo
-        try:
-            campo_telefono = driver.find_element(By.ID, "ap_phone_number")
-            campo_telefono.send_keys(num_amazon_limpio)
-        except:
-            try:
-                link_telefono = driver.find_element(By.ID, "auth-show-password")
-                link_telefono.click()
-                time.sleep(2)
-                campo_telefono = driver.find_element(By.ID, "ap_phone_number")
-                campo_telefono.send_keys(num_amazon_limpio)
-            except:
-                cerrar_driver(driver)
-                return await msg.edit_text(f"{texto_datos}\n❌ <b>Amazon no permite registrarse solo con teléfono directamente.</b>", parse_mode='HTML')
-
-        # Llenar Passwords
-        driver.find_element(By.ID, "ap_password").send_keys(password)
-        driver.find_element(By.ID, "ap_password_check").send_keys(password)
-        
-        # Click en Continuar
-        driver.find_element(By.ID, "continue").click()
-        
-        await msg.edit_text("⏳ Esperando que Amazon envíe el SMS al número...")
-        time.sleep(5)
-        
-        # 3. ESPERAR EL SMS CON EL OTP
-        otp_code = None
-        intentos_sms = 0
-        while intentos_sms < 12:
-            try:
-                def check_sms():
-                    msgs = client.get_messages(numero_amazon) or []
-                    for m in msgs:
-                        cuerpo = str(m.get("Messagebody", ""))
-                        if "amazon" in str(m.get("FromNumber", "")).lower() or "amazon" in cuerpo.lower():
-                            match = re.search(r'\b(\d{4,6})\b', cuerpo)
-                            if match: return match.group(1)
-                    return None
-                
-                otp_code = await loop.run_in_executor(None, check_sms)
-                if otp_code: break
-            except: pass
-            await asyncio.sleep(10)
-            intentos_sms += 1
-            
-        if not otp_code:
-            cerrar_driver(driver)
-            return await msg.edit_text(f"{texto_datos}\n❌ <b>No llegó el SMS de Amazon a tiempo.</b>", parse_mode='HTML')
-
-        # 4. INGRESAR EL OTP EN AMAZON
-        await msg.edit_text(f"⏳ ¡SMS recibido! (OTP: {otp_code}). Ingresándolo en Amazon...")
-        try:
-            campo_otp = wait.until(EC.presence_of_element_located((By.ID, "auth-mfa-otpcode")))
-            campo_otp.send_keys(otp_code)
-            driver.find_element(By.ID, "auth-signin-button").click()
-            time.sleep(5)
-            
-            # Extraer Cookies
-            cookies = driver.get_cookies()
-            cookie_string = "; ".join([f"{c['name']}={c['value']}" for c in cookies])
-            cerrar_driver(driver)
-            
-            cookie_mostrar = cookie_string[:3800] + "..." if len(cookie_string) > 3800 else cookie_string
-            
-            await msg.edit_text(
-                f"{texto_datos}\n"
-                f"✅ <b>¡CUENTA CREADA Y VERIFICADA!</b>\n"
-                f"Amazon aceptó el OTP. Aquí tienes las cookies:\n\n"
-                f"<code>{cookie_mostrar}</code>",
-                parse_mode='HTML'
-            )
-        except Exception as e:
-            cerrar_driver(driver)
-            await msg.edit_text(f"{texto_datos}\n❌ <b>Error al ingresar el OTP:</b> {e}", parse_mode='HTML')
+        # LANZAR HILO
+        threading.Thread(
+            target=proceso_selenium_amazon, 
+            args=(update, context, client, numero_amazon, nombre, apellido, password, calle, ciudad, estado, zip_code, texto_datos)
+        ).start()
 
     except Exception as e:
-        cerrar_driver(driver)
-        try:
-            if texto_datos:
-                await msg.edit_text(f"❌ Error crítico: {e}\n\n{texto_datos}", parse_mode='HTML')
-            else:
-                await msg.edit_text(f"❌ Error crítico: {e}", parse_mode='HTML')
-        except Exception:
-            pass
+        await msg.edit_text(f"❌ Error al preparar el proceso: {e}")
+
+# --- HANDLER PARA CAPTCHAR LA RESPUESTA DEL CAPTCHA ---
+async def recibir_captcha(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    if chat_id in captchas_pendientes:
+        captchas_pendientes[chat_id]["solucion"] = update.message.text
+        captchas_pendientes[chat_id]["event"].set()
+        await update.message.reply_text("✅ Solución recibida. Continuando...")
+    else:
+        # Si no está esperando, que siga el flujo normal
+        await handle_text(update, context)
+
 
 # ============ EXTRACTOR EXIF ============
 async def exif_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1202,7 +1244,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmds_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
-    caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 21\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
+    caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 23\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.3 ⚡️"
     keyboard = [
         [InlineKeyboardButton("⚡ Gateways", callback_data='menu_gateways', api_kwargs={"style": "primary"}), InlineKeyboardButton("⚙️ Tools", callback_data='menu_tools', api_kwargs={"style": "primary"})], 
         [InlineKeyboardButton("📰 References ↗", url="https://t.me/tu_canal", api_kwargs={"style": "danger"}), InlineKeyboardButton("🆓 Free Group ↗", url="https://t.me/tu_grupo", api_kwargs={"style": "success"})], 
@@ -1736,9 +1778,10 @@ def main():
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+    # Handler para capturar el captcha antes que el texto normal
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, recibir_captcha))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 40.3 - Recolección Horaria).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 41.0 - Captcha Interactivo).")
     try:
         app.run_polling()
     except Exception as e:
