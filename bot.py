@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 41.0 - Amazon Cookie con Captcha Interactivo (Threading)
+Versión 41.1 - Amazon Cookie (España + Dirección USA + Captcha Interactivo)
 """
 
 import re
@@ -806,13 +806,13 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apel
             browser_executable_path=chromium_path
         )
         
-        driver.get("https://www.amazon.com/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=usflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
+        # --- IR A LA PÁGINA DE REGISTRO DE ESPAÑA (amazon.es) ---
+        driver.get("https://www.amazon.es/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.es%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=esflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
         
         wait = WebDriverWait(driver, 15)
         
         # 1. Verificar si hay Captcha de entrada (Bot check)
-        if "Sorry, we just need to make sure" in driver.page_source:
-            # Enviar screenshot del captcha
+        if "Sorry, we just need to make sure" in driver.page_source or "introduce los caracteres" in driver.page_source.lower():
             captcha_path = f"captcha_{chat_id}.png"
             driver.save_screenshot(captcha_path)
             
@@ -821,9 +821,8 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apel
             
             os.remove(captcha_path)
             
-            # Esperar respuesta
             captchas_pendientes[chat_id] = {"event": threading.Event(), "solucion": None}
-            captchas_pendientes[chat_id]["event"].wait(timeout=120) # 2 minutos max
+            captchas_pendientes[chat_id]["event"].wait(timeout=120) 
             
             solucion = captchas_pendientes[chat_id]["solucion"]
             del captchas_pendientes[chat_id]
@@ -833,7 +832,6 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apel
                 asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="❌ Tiempo de espera agotado para el Captcha.", parse_mode='HTML'), loop)
                 return
                 
-            # Escribir solucion
             try:
                 campo_captcha = driver.find_element(By.ID, "captchacharacters")
                 campo_captcha.send_keys(solucion)
@@ -849,8 +847,20 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apel
         # 2. Llenar formulario
         wait.until(EC.presence_of_element_located((By.ID, "ap_customer_name"))).send_keys(f"{nombre} {apellido}")
         
+        # El campo de teléfono en amazon.es puede venir con el prefijo +34 por defecto.
+        # Vamos a intentar escribir el número de USA (+1) directamente.
         try:
+            # A veces hay un selector de país antes del número
+            try:
+                from selenium.webdriver.support.ui import Select
+                selector_pais = Select(driver.find_element(By.ID, "auth-country-picker"))
+                selector_pais.select_by_value("US")
+                time.sleep(1)
+            except:
+                pass # Si no hay selector, ignorar
+
             campo_telefono = driver.find_element(By.ID, "ap_phone_number")
+            campo_telefono.clear()
             campo_telefono.send_keys(num_amazon_limpio)
         except:
             try:
@@ -909,9 +919,21 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apel
             
             cookie_mostrar = cookie_string[:3800] + "..." if len(cookie_string) > 3800 else cookie_string
             
+            # --- MENSAJE FORMATEADO CON NÚMERO, PASS Y COOKIE ---
+            mensaje_final = (
+                f"✅ <b>¡CUENTA CREADA (España + Dirección USA)!</b>\n"
+                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"➤ <b>Número:</b> <code>{numero_amazon}</code>\n"
+                f"➤ <b>Password:</b> <code>{password}</code>\n"
+                f"➤ <b>Dirección:</b> {calle}, {ciudad}, {estado} {zip_code}\n"
+                f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                f"<b>COOKIE:</b>\n"
+                f"<code>{cookie_mostrar}</code>"
+            )
+            
             asyncio.run_coroutine_threadsafe(context.bot.send_message(
                 chat_id=chat_id,
-                text=f"{texto_datos}\n✅ <b>¡CUENTA CREADA!</b>\nAquí tienes las cookies:\n\n<code>{cookie_mostrar}</code>",
+                text=mensaje_final,
                 parse_mode='HTML'
             ), loop)
             
@@ -934,7 +956,7 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg = await update.message.reply_text("⏳ Iniciando proceso de registro (Captcha Interactivo)...")
 
     from faker import Faker
-    fake = Faker('en_US')
+    fake = Faker('en_US') # <--- DATOS DE USA (Dirección de pago)
     
     nombre = fake.first_name()
     apellido = fake.last_name()
@@ -976,6 +998,7 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"➤ <b>Nombre:</b> {nombre} {apellido}\n"
             f"➤ <b>Pass:</b> <code>{password}</code>\n"
             f"➤ <b>Número:</b> <code>{numero_amazon}</code>\n"
+            f"➤ <b>Dirección:</b> {calle}, {ciudad}, {estado} {zip_code}\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         )
         await msg.edit_text(f"{texto_datos}\n⏳ Lanzando navegador en segundo plano...", parse_mode='HTML')
@@ -1778,10 +1801,9 @@ def main():
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     
-    # Handler para capturar el captcha antes que el texto normal
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, recibir_captcha))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 41.0 - Captcha Interactivo).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 41.1 - España/IP USA).")
     try:
         app.run_polling()
     except Exception as e:
