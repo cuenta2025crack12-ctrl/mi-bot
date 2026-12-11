@@ -757,7 +757,7 @@ def cerrar_driver(driver):
     except: pass
 
 # --- FUNCIÓN SÍNCRONA (SE EJECUTA EN HILO) ---
-def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apellido, password, calle, ciudad, estado, zip_code, texto_datos):
+def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_limpio, nombre, apellido, password, calle, ciudad, estado, zip_code):
     chat_id = update.effective_chat.id
     loop = context.application.loop
     driver = None
@@ -778,12 +778,11 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apel
         options.add_argument('--disable-gpu')
         options.add_argument('--window-size=1280,800')
         
-        # --- SOLUCIÓN: Usar webdriver-manager para descargar el driver ---
         try:
             driver_path = ChromeDriverManager(chrome_type=ChromeType.CHROMIUM).install()
             service = Service(driver_path)
         except Exception as e:
-            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>Error al descargar chromedriver:</b> {e}", parse_mode='HTML'), loop)
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"❌ <b>Error al descargar chromedriver:</b> {e}", parse_mode='HTML'), loop)
             return
 
         chromium_path = shutil.which("chromium") or shutil.which("chromium-browser") or "/usr/bin/chromium"
@@ -795,9 +794,7 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apel
             service=service,
             browser_executable_path=chromium_path if os.path.exists(chromium_path) else None
         )
-        # ------------------------------------------------------------------
         
-        # --- IR A LA PÁGINA DE REGISTRO DE ESPAÑA (amazon.es) ---
         driver.get("https://www.amazon.es/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.es%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=esflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
         
         wait = WebDriverWait(driver, 15)
@@ -850,7 +847,7 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apel
                 campo_telefono.send_keys(num_amazon_limpio)
             except:
                 cerrar_driver(driver)
-                asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>Amazon no permite registrarse solo con teléfono.</b>", parse_mode='HTML'), loop)
+                asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="❌ <b>Amazon no permite registrarse solo con teléfono.</b>", parse_mode='HTML'), loop)
                 return
 
         driver.find_element(By.ID, "ap_password").send_keys(password)
@@ -880,7 +877,7 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apel
             
         if not otp_code:
             cerrar_driver(driver)
-            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>No llegó el SMS a tiempo.</b>", parse_mode='HTML'), loop)
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="❌ <b>No llegó el SMS a tiempo.</b>", parse_mode='HTML'), loop)
             return
 
         # 4. Ingresar OTP
@@ -898,9 +895,9 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apel
             
             cookie_mostrar = cookie_string[:3800] + "..." if len(cookie_string) > 3800 else cookie_string
             
-            # --- MENSAJE FORMATEADO CON NÚMERO, PASS Y COOKIE ---
+            # --- MENSAJE FINAL (Solo cuando la cuenta está creada) ---
             mensaje_final = (
-                f"✅ <b>¡CUENTA CREADA (España + Dirección USA)!</b>\n"
+                f"✅ <b>¡CUENTA CREADA Y VERIFICADA!</b>\n"
                 f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
                 f"➤ <b>Número:</b> <code>{numero_amazon}</code>\n"
                 f"➤ <b>Password:</b> <code>{password}</code>\n"
@@ -918,7 +915,7 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, nombre, apel
             
         except Exception as e:
             cerrar_driver(driver)
-            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>Error al ingresar OTP:</b> {e}", parse_mode='HTML'), loop)
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"❌ <b>Error al ingresar OTP:</b> {e}", parse_mode='HTML'), loop)
 
     except Exception as e:
         cerrar_driver(driver)
@@ -932,10 +929,11 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
     if not SMS_DISPONIBLE: return await update.message.reply_text("❌ El servicio de SMS no está disponible.")
     
-    msg = await update.message.reply_text("⏳ Iniciando proceso de registro (Captcha Interactivo)...")
+    # No mostramos los datos aquí, solo un mensaje de inicio
+    msg = await update.message.reply_text("⏳ Iniciando proceso de registro en Amazon (Captcha Interactivo)...")
 
     from faker import Faker
-    fake = Faker('en_US') # <--- DATOS DE USA (Dirección de pago)
+    fake = Faker('en_US')
     
     nombre = fake.first_name()
     apellido = fake.last_name()
@@ -945,7 +943,6 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     estado = fake.state_abbr()
     zip_code = fake.zipcode()
 
-    texto_datos = ""
     try:
         client = TempNumberClient()
         loop = asyncio.get_running_loop()
@@ -967,25 +964,14 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return await msg.edit_text("❌ No hay números disponibles en TempNumber para USA. Intenta más tarde.")
             
         guardar_numero_usado(numero_amazon)
-        
-        # Necesitamos el número limpio para el hilo
         num_amazon_limpio = numero_amazon.replace('+', '').replace(' ', '').replace('-', '')
 
-        texto_datos = (
-            f"📦 <b>Datos Generados</b>\n"
-            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"➤ <b>Nombre:</b> {nombre} {apellido}\n"
-            f"➤ <b>Pass:</b> <code>{password}</code>\n"
-            f"➤ <b>Número:</b> <code>{numero_amazon}</code>\n"
-            f"➤ <b>Dirección:</b> {calle}, {ciudad}, {estado} {zip_code}\n"
-            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-        )
-        await msg.edit_text(f"{texto_datos}\n⏳ Lanzando navegador en segundo plano...", parse_mode='HTML')
+        await msg.edit_text("⏳ Número obtenido. Lanzando navegador en segundo plano... (Te avisaré cuando termine)", parse_mode='HTML')
 
-        # LANZAR HILO
+        # LANZAR HILO (Pasamos todos los datos necesarios, incluyendo num_amazon_limpio)
         threading.Thread(
             target=proceso_selenium_amazon, 
-            args=(update, context, client, numero_amazon, nombre, apellido, password, calle, ciudad, estado, zip_code, texto_datos)
+            args=(update, context, client, numero_amazon, num_amazon_limpio, nombre, apellido, password, calle, ciudad, estado, zip_code)
         ).start()
 
     except Exception as e:
