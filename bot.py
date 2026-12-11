@@ -772,43 +772,36 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
         from webdriver_manager.core.os_manager import ChromeType
 
         options = uc.ChromeOptions()
-        options.add_argument('--disable-extensions')
-options.add_argument('--disable-software-rasterizer')
-options.add_argument('--disable-features=VizDisplayCompositor')
-options.add_argument('--blink-settings=imagesEnabled=false') # Desactiva imágenes para ahorrar RAM
-options.add_argument('--single-process') # Puede ayudar en servidores pequeños
         options.add_argument('--headless=new')
         options.add_argument('--no-sandbox')
         options.add_argument('--disable-dev-shm-usage')
         options.add_argument('--disable-gpu')
         options.add_argument('--window-size=1280,800')
         
+        # --- OPTIMIZACIONES DE MEMORIA ---
+        options.add_argument('--disable-extensions')
+        options.add_argument('--disable-software-rasterizer')
+        options.add_argument('--disable-features=VizDisplayCompositor')
+        options.add_argument('--blink-settings=imagesEnabled=false')
+        options.add_argument('--single-process')
+        
         try:
             driver_path = ChromeDriverManager(chrome_type=ChromeType.CHROMIUM).install()
             service = Service(driver_path)
-            print(f"✅ Chromedriver encontrado en: {driver_path}")
         except Exception as e:
             asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"❌ <b>Error al descargar chromedriver:</b> {e}", parse_mode='HTML'), loop)
             return
 
-        # --- FORZAR RUTAS EXACTAS ---
+        # --- FORZAR RUTA DE CHROMIUM ---
         chromium_path = "/usr/bin/chromium"
-        print(f"🔍 Buscando Chromium en: {chromium_path} -> Existe: {os.path.exists(chromium_path)}")
-        
         if not os.path.exists(chromium_path):
-            # Intentar con otros nombres
-            for p in ["/usr/bin/chromium-browser", "/usr/bin/google-chrome"]:
-                if os.path.exists(p):
-                    chromium_path = p
-                    print(f"✅ Encontrado en ruta alternativa: {chromium_path}")
-                    break
-            
-            if not os.path.exists(chromium_path):
-                print("❌ No se encontró Chromium en ninguna ruta.")
-                asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="❌ <b>Error: No se encontró el navegador Chromium en el servidor.</b>", parse_mode='HTML'), loop)
-                return
+            chromium_path = shutil.which("chromium-browser") or shutil.which("google-chrome")
 
-        options.binary_location = str(chromium_path)
+        if chromium_path and os.path.exists(chromium_path):
+            options.binary_location = str(chromium_path)
+        else:
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="❌ <b>Error: No se encontró el navegador Chromium en el servidor.</b>", parse_mode='HTML'), loop)
+            return
 
         driver = uc.Chrome(
             options=options,
@@ -816,14 +809,14 @@ options.add_argument('--single-process') # Puede ayudar en servidores pequeños
             browser_executable_path=str(chromium_path)
         )
         
-        # --- IR A LA PÁGINA DE REGISTRO DE ESPAÑA (amazon.es) ---
-        driver.set_page_load_timeout(30) # 30 segundos máximo para cargar
-try:
-    driver.get("https://www.amazon.es/...")
-except Exception as e:
-    cerrar_driver(driver)
-    asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="❌ <b>Error: Amazon tardó demasiado en cargar (Timeout).</b>\nEs probable que la IP de Render esté bloqueada.", parse_mode='HTML'), loop)
-    return
+        # --- IR A LA PÁGINA DE REGISTRO CON TIMEOUT ---
+        driver.set_page_load_timeout(30) # 30 segundos máximo
+        try:
+            driver.get("https://www.amazon.es/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.es%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=esflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
+        except Exception as e:
+            cerrar_driver(driver)
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="❌ <b>Error: Amazon tardó demasiado en cargar (Timeout).</b>\nEs probable que la IP del servidor esté bloqueada o el servidor esté lento.", parse_mode='HTML'), loop)
+            return
         
         wait = WebDriverWait(driver, 15)
         
@@ -875,7 +868,7 @@ except Exception as e:
                 campo_telefono.send_keys(num_amazon_limpio)
             except:
                 cerrar_driver(driver)
-                asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>Amazon no permite registrarse solo con teléfono.</b>", parse_mode='HTML'), loop)
+                asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="❌ <b>Amazon no permite registrarse solo con teléfono.</b>", parse_mode='HTML'), loop)
                 return
 
         driver.find_element(By.ID, "ap_password").send_keys(password)
@@ -905,7 +898,7 @@ except Exception as e:
             
         if not otp_code:
             cerrar_driver(driver)
-            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>No llegó el SMS a tiempo.</b>", parse_mode='HTML'), loop)
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="❌ <b>No llegó el SMS a tiempo.</b>", parse_mode='HTML'), loop)
             return
 
         # 4. Ingresar OTP
@@ -923,7 +916,7 @@ except Exception as e:
             
             cookie_mostrar = cookie_string[:3800] + "..." if len(cookie_string) > 3800 else cookie_string
             
-            # --- MENSAJE FINAL (Solo cuando la cuenta está creada) ---
+            # --- MENSAJE FINAL ---
             mensaje_final = (
                 f"✅ <b>¡CUENTA CREADA Y VERIFICADA!</b>\n"
                 f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
@@ -943,7 +936,7 @@ except Exception as e:
             
         except Exception as e:
             cerrar_driver(driver)
-            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>Error al ingresar OTP:</b> {e}", parse_mode='HTML'), loop)
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"❌ <b>Error al ingresar OTP:</b> {e}", parse_mode='HTML'), loop)
 
     except Exception as e:
         cerrar_driver(driver)
