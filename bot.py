@@ -837,41 +837,62 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         )
 
-        # 2. INICIAR SELENIUM
-        import undetected_chromedriver as uc
-        from selenium.webdriver.common.by import By
-        from selenium.webdriver.support.ui import WebDriverWait
-        from selenium.webdriver.support import expected_conditions as EC
+        # --- BLOQUE DE INICIO DE SELENIUM CORREGIDO ---
+import undetected_chromedriver as uc
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.support import expected_conditions as EC
 
-        options = uc.ChromeOptions()
-        options.add_argument('--headless=new')
-        options.add_argument('--no-sandbox')
-        options.add_argument('--disable-dev-shm-usage')
-        options.add_argument('--disable-gpu')
-        options.add_argument('--window-size=1280,800')
-        
-        await msg.edit_text("⏳ Abriendo navegador y navegando a Amazon...")
+options = uc.ChromeOptions()
+options.add_argument('--headless=new')
+options.add_argument('--no-sandbox')
+options.add_argument('--disable-dev-shm-usage')
+options.add_argument('--disable-gpu')
+options.add_argument('--window-size=1280,800')
 
-        # Usamos las funciones de búsqueda que recuperamos arriba
-        chromedriver_path = buscar_chromedriver()
-        chromium_path = buscar_chromium()
+await msg.edit_text("⏳ Abriendo navegador y navegando a Amazon...")
 
-        if not chromedriver_path:
-            return await msg.edit_text(f"{texto_datos}\n❌ <b>No se encontró chromedriver en el servidor.</b>", parse_mode='HTML')
+# Buscar el driver en todas las rutas posibles de Debian
+posibles_rutas_driver = [
+    "/usr/bin/chromedriver",
+    "/usr/lib/chromium/chromedriver",
+    "/usr/lib/chromium-browser/chromedriver",
+    "/usr/local/bin/chromedriver",
+    "/usr/bin/chromium-driver" # Nombre alternativo en algunos paquetes
+]
 
-        if chromium_path:
-            options.binary_location = chromium_path
+chromedriver_path = None
+for ruta in posibles_rutas_driver:
+    if os.path.exists(ruta):
+        chromedriver_path = ruta
+        break
 
-        try:
-            driver = uc.Chrome(
-                options=options,
-                driver_executable_path=chromedriver_path,
-                browser_executable_path=chromium_path
-            )
-        except Exception as e:
-            cerrar_driver(driver)
-            return await msg.edit_text(f"{texto_datos}\n❌ <b>Error al iniciar el navegador:</b> {e}", parse_mode='HTML')
-        
+if not chromedriver_path:
+    return await msg.edit_text(f"{texto_datos}\n❌ <b>No se encontró chromedriver en el servidor.</b>\nSe buscó en: {', '.join(posibles_rutas_driver)}", parse_mode='HTML')
+
+# Buscar el navegador (Chromium)
+posibles_rutas_navegador = ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome"]
+chromium_path = None
+for ruta in posibles_rutas_navegador:
+    if os.path.exists(ruta):
+        chromium_path = ruta
+        break
+
+if chromium_path:
+    options.binary_location = chromium_path
+
+driver = None
+try:
+    driver = uc.Chrome(
+        options=options,
+        driver_executable_path=chromedriver_path,
+        browser_executable_path=chromium_path
+    )
+except Exception as e:
+    cerrar_driver(driver)
+    return await msg.edit_text(f"{texto_datos}\n❌ <b>Error al iniciar el navegador:</b> {e}", parse_mode='HTML')
+# --- FIN DEL BLOQUE DE INICIO ---
+    
         # Ir a la página de registro de Amazon US
         driver.get("https://www.amazon.com/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=usflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
         
