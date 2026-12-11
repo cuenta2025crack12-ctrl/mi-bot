@@ -975,11 +975,11 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         await msg.edit_text("⏳ Número obtenido. Lanzando navegador en segundo plano... (Te avisaré cuando termine)", parse_mode='HTML')
 
-        # LANZAR HILO (Pasamos todos los datos necesarios, incluyendo num_amazon_limpio)
-        threading.Thread(
-            target=proceso_selenium_amazon, 
-            args=(update, context, client, numero_amazon, num_amazon_limpio, nombre, apellido, password, calle, ciudad, estado, zip_code)
-        ).start()
+        # LANZAR HILO
+threading.Thread(
+    target=proceso_selenium_amazon, 
+    args=(update, context, client, numero_amazon, num_amazon_limpio, nombre, apellido, password, calle, ciudad, estado, zip_code, texto_datos)
+).start()
 
     except Exception as e:
         await msg.edit_text(f"❌ Error al preparar el proceso: {e}")
