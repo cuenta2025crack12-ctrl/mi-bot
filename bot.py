@@ -58,6 +58,7 @@ SCAM_KEY = os.environ.get("SCAMALYTICS_KEY")
 SCAM_HOST = os.environ.get("SCAMALYTICS_HOST", "api12.scamalytics.com")
 
 ultimo_gen = {}
+bucle_principal = None
 ultima_dir = {}
 NOMBRE_BOT = "Sukuna Chk"
 
@@ -759,7 +760,10 @@ def cerrar_driver(driver):
 # --- FUNCIÓN SÍNCRONA (SE EJECUTA EN HILO) ---
 def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_limpio, nombre, apellido, password, calle, ciudad, estado, zip_code):
     chat_id = update.effective_chat.id
-    loop = context.application.loop
+    loop = bucle_principal  # <--- USAMOS LA VARIABLE GLOBAL
+    if loop is None:
+        print("Error: El bucle principal no está inicializado.")
+        return
     driver = None
 
     try:
@@ -1716,10 +1720,13 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ============ ARRANQUE ============
 async def post_init(application: Application) -> None:
+    global bucle_principal
+    bucle_principal = asyncio.get_running_loop() # Guardamos el bucle principal aquí
     asyncio.create_task(descargar_worker())
     asyncio.create_task(monitor_nuevos_numeros(application))
     print("✅ Worker de descargas iniciado.")
     print("✅ Monitor de números iniciado (Recolección horaria).")
+    print("✅ Bucle principal guardado.")
 
 def main():
     init_db()
