@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 41.2 - Amazon Cookie (España + IP USA + webdriver-manager) + Recolección SMS
+Versión 41.3 - Fix Binary Location (String) + Loop + Recolección SMS
 """
 
 import re
@@ -58,19 +58,15 @@ SCAM_KEY = os.environ.get("SCAMALYTICS_KEY")
 SCAM_HOST = os.environ.get("SCAMALYTICS_HOST", "api12.scamalytics.com")
 
 ultimo_gen = {}
-bucle_principal = None
 ultima_dir = {}
 NOMBRE_BOT = "Sukuna Chk"
 
-# ============ COLA DE DESCARGAS ============
+# ============ VARIABLES GLOBALES ============
+bucle_principal = None  # Para manejar hilos
 cola_descargas = asyncio.Queue()
 archivos_audio = {}
-
-# ============ CACHÉ SMS ============
 cache_sms = {}
 CACHE_TTL = 600
-
-# ============ CAPTCHA GLOBAL ============
 captchas_pendientes = {}
 
 # ============ SERVIDOR WEB ============
@@ -758,9 +754,9 @@ def cerrar_driver(driver):
     except: pass
 
 # --- FUNCIÓN SÍNCRONA (SE EJECUTA EN HILO) ---
-def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_limpio, nombre, apellido, password, calle, ciudad, estado, zip_code):
+def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_limpio, nombre, apellido, password, calle, ciudad, estado, zip_code, texto_datos):
     chat_id = update.effective_chat.id
-    loop = bucle_principal  # <--- USAMOS LA VARIABLE GLOBAL
+    loop = bucle_principal  # <--- Usamos la variable global
     if loop is None:
         print("Error: El bucle principal no está inicializado.")
         return
@@ -786,19 +782,27 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
             driver_path = ChromeDriverManager(chrome_type=ChromeType.CHROMIUM).install()
             service = Service(driver_path)
         except Exception as e:
-            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"❌ <b>Error al descargar chromedriver:</b> {e}", parse_mode='HTML'), loop)
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>Error al descargar chromedriver:</b> {e}", parse_mode='HTML'), loop)
             return
 
-        chromium_path = shutil.which("chromium") or shutil.which("chromium-browser") or "/usr/bin/chromium"
-        if os.path.exists(chromium_path):
-            options.binary_location = chromium_path
+        # --- FORZAR RUTA DE CHROMIUM ---
+        chromium_path = "/usr/bin/chromium"
+        if not os.path.exists(chromium_path):
+            chromium_path = shutil.which("chromium-browser") or shutil.which("google-chrome")
+
+        if chromium_path and os.path.exists(chromium_path):
+            options.binary_location = str(chromium_path)
+        else:
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>Error: No se encontró el navegador Chromium en el servidor.</b>", parse_mode='HTML'), loop)
+            return
 
         driver = uc.Chrome(
             options=options,
             service=service,
-            browser_executable_path=chromium_path if os.path.exists(chromium_path) else None
+            browser_executable_path=str(chromium_path)
         )
         
+        # --- IR A LA PÁGINA DE REGISTRO DE ESPAÑA (amazon.es) ---
         driver.get("https://www.amazon.es/ap/register?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.es%2F%3F_encoding%3DUTF8%26ref_%3Dnav_newcust&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=esflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0")
         
         wait = WebDriverWait(driver, 15)
@@ -851,7 +855,7 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
                 campo_telefono.send_keys(num_amazon_limpio)
             except:
                 cerrar_driver(driver)
-                asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="❌ <b>Amazon no permite registrarse solo con teléfono.</b>", parse_mode='HTML'), loop)
+                asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>Amazon no permite registrarse solo con teléfono.</b>", parse_mode='HTML'), loop)
                 return
 
         driver.find_element(By.ID, "ap_password").send_keys(password)
@@ -881,7 +885,7 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
             
         if not otp_code:
             cerrar_driver(driver)
-            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text="❌ <b>No llegó el SMS a tiempo.</b>", parse_mode='HTML'), loop)
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>No llegó el SMS a tiempo.</b>", parse_mode='HTML'), loop)
             return
 
         # 4. Ingresar OTP
@@ -919,7 +923,7 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
             
         except Exception as e:
             cerrar_driver(driver)
-            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"❌ <b>Error al ingresar OTP:</b> {e}", parse_mode='HTML'), loop)
+            asyncio.run_coroutine_threadsafe(context.bot.send_message(chat_id=chat_id, text=f"{texto_datos}\n❌ <b>Error al ingresar OTP:</b> {e}", parse_mode='HTML'), loop)
 
     except Exception as e:
         cerrar_driver(driver)
@@ -933,7 +937,6 @@ async def amz_cookie_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
     if not SMS_DISPONIBLE: return await update.message.reply_text("❌ El servicio de SMS no está disponible.")
     
-    # No mostramos los datos aquí, solo un mensaje de inicio
     msg = await update.message.reply_text("⏳ Iniciando proceso de registro en Amazon (Captcha Interactivo)...")
 
     from faker import Faker
@@ -989,9 +992,7 @@ async def recibir_captcha(update: Update, context: ContextTypes.DEFAULT_TYPE):
         captchas_pendientes[chat_id]["event"].set()
         await update.message.reply_text("✅ Solución recibida. Continuando...")
     else:
-        # Si no está esperando, que siga el flujo normal
         await handle_text(update, context)
-
 
 # ============ EXTRACTOR EXIF ============
 async def exif_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1775,7 +1776,7 @@ def main():
     
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, recibir_captcha))
     
-    print("🌸 Bot Sukuna Chk iniciado (Versión 41.2 - webdriver-manager).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 41.3 - Fix Binary Location).")
     try:
         app.run_polling()
     except Exception as e:
