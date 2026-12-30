@@ -302,20 +302,43 @@ def detectar_tipo(card):
     if card.startswith('6'): return "DISCOVER"
     return "DESCONOCIDO"
 
-def generar_tarjetas(cant, bin_p, mes, año, cvv):
+def generar_tarjetas(cant, bin_p, mes, año, cvv, solo_luhn=True):
+    """
+    Genera tarjetas. Si solo_luhn=True, solo devuelve las que pasan Luhn.
+    """
     res = []
-    for _ in range(cant):
+    intentos = 0
+    max_intentos = cant * 20  # límite para evitar bucles infinitos
+
+    while len(res) < cant and intentos < max_intentos:
+        intentos += 1
         m = mes.zfill(2) if mes and mes.isdigit() else str(random.randint(1, 12)).zfill(2)
         a = año if año and año.isdigit() else str(random.randint(25, 30))
         c_v = cvv.zfill(3) if cvv and cvv.lower() != 'rnd' and cvv.isdigit() else str(random.randint(100, 999))
+
         if 'x' in bin_p:
             n = bin_p
-            for _ in range(n.count('x')): n = n.replace('x', str(random.randint(0, 9)), 1)
+            for _ in range(n.count('x')):
+                n = n.replace('x', str(random.randint(0, 9)), 1)
         else:
             n = bin_p + ''.join(str(random.randint(0, 9)) for _ in range(16 - len(bin_p))) if len(bin_p) < 16 else bin_p[:16]
-        total = sum((int(d) * 2 - 9 if int(d)*2 > 9 else int(d)*2) if i%2==1 else int(d) for i,d in enumerate(n[::-1]))
+
+        # Calcular dígito verificador Luhn
+        total = sum(
+            (int(d) * 2 - 9 if int(d) * 2 > 9 else int(d) * 2) if i % 2 == 1 else int(d)
+            for i, d in enumerate(n[::-1])
+        )
         n = n[:-1] + str((10 - (total % 10)) % 10)
-        res.append(f"{n}|{m}|{a}|{c_v}")
+
+        tarjeta = f"{n}|{m}|{a}|{c_v}"
+
+        # FIX: solo agregar si pasa Luhn
+        if solo_luhn:
+            if luhn_check(n):
+                res.append(tarjeta)
+        else:
+            res.append(tarjeta)
+
     return res
 
 def get_rango(user_id, nombre):
@@ -1264,8 +1287,21 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(partes) >= 5 and partes[-1].isdigit(): cantidad = min(int(partes[-1]), 50); partes = partes[:-1]
     ultimo_gen[user.id] = {"arg": "|".join(partes), "cantidad": cantidad}
 
-    bin_num = limpiar_numero(partes[0])[:6]; info_bin = consultar_bin(bin_num)
-    tarjetas = generar_tarjetas(cantidad, partes[0], partes[1] if len(partes)>1 else None, partes[2] if len(partes)>2 else None, partes[3] if len(partes)>3 else None)
+    bin_num = limpiar_numero(partes[0])[:6]
+    info_bin = consultar_bin(bin_num)
+
+    # FIX: generar SOLO tarjetas que pasan Luhn (igual que /mass1)
+    tarjetas = generar_tarjetas(
+        cantidad,
+        partes[0],
+        partes[1] if len(partes) > 1 else None,
+        partes[2] if len(partes) > 2 else None,
+        partes[3] if len(partes) > 3 else None,
+        solo_luhn=True
+    )
+
+    if not tarjetas:
+        return await update.message.reply_text("❌ No se pudieron generar tarjetas válidas. Verifica el BIN.")
 
     texto = f"<a href='tg://user?id={user.id}'>{user.first_name}</a>\n<code>.gen {'|'.join(partes)}</code>\n⚡ <b>{NOMBRE_BOT} | CC Gen</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
     for t in tarjetas: texto += f"<code>{t}</code>\n"
@@ -1653,21 +1689,27 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try: await query.message.delete()
         except: pass
 
-    elif query.data == 'btn_regen_dir':
-        codigo = ultima_dir.get(user.id)
-        if not codigo: return await query.message.reply_text("❌ Usa .dir primero.")
-        await ejecutar_generacion_dir(update, context, user, codigo, None)
     elif query.data == 'btn_regen':
-        datos = ultimo_gen.get(user.id)
-        if not datos: return await query.message.reply_text("❌ Usa .gen primero.")
-        partes = datos["arg"].split('|')
-        tarjetas = generar_tarjetas(datos["cantidad"], partes[0], partes[1] if len(partes)>1 else None, partes[2] if len(partes)>2 else None, partes[3] if len(partes)>3 else None)
-        info_bin = consultar_bin(limpiar_numero(partes[0])[:6])
-        texto = f"<a href='tg://user?id={user.id}'>{user.first_name}</a>\n<code>.gen {datos['arg']}</code>\n⚡ <b>{NOMBRE_BOT} | CC Generator</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-        for t in tarjetas: texto += f"<code>{t}</code>\n"
-        texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {limpiar_numero(partes[0])[:6]}\n➤ <b>Info:</b> {info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Issuer:</b> {info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
-        try: await query.message.edit_text(texto, reply_markup=query.message.reply_markup, parse_mode='HTML')
-        except: await query.message.reply_text(texto, parse_mode='HTML')
+    datos = ultimo_gen.get(user.id)
+    if not datos: return await query.message.reply_text("❌ Usa .gen primero.")
+    partes = datos["arg"].split('|')
+    # FIX: regenerar SOLO tarjetas que pasan Luhn
+    tarjetas = generar_tarjetas(
+        datos["cantidad"],
+        partes[0],
+        partes[1] if len(partes) > 1 else None,
+        partes[2] if len(partes) > 2 else None,
+        partes[3] if len(partes) > 3 else None,
+        solo_luhn=True
+    )
+    if not tarjetas:
+        return await query.message.reply_text("❌ No se pudieron generar tarjetas válidas.")
+    info_bin = consultar_bin(limpiar_numero(partes[0])[:6])
+    texto = f"<a href='tg://user?id={user.id}'>{user.first_name}</a>\n<code>.gen {datos['arg']}</code>\n⚡ <b>{NOMBRE_BOT} | CC Generator</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+    for t in tarjetas: texto += f"<code>{t}</code>\n"
+    texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {limpiar_numero(partes[0])[:6]}\n➤ <b>Info:</b> {info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Issuer:</b> {info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
+    try: await query.message.edit_text(texto, reply_markup=query.message.reply_markup, parse_mode='HTML')
+    except: await query.message.reply_text(texto, parse_mode='HTML'), parse_mode='HTML')
 
     elif query.data.startswith('audio_'):
         key = query.data.replace('audio_', '')
