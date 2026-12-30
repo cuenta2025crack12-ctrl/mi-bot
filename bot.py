@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 41.6 - Pool de cuentas + /sms con info + /dir coherente
+Versión 41.7 - Pool con botones + créditos retenidos + reportes admin
 """
 
 import re
@@ -118,7 +118,27 @@ def init_db():
                         fecha_aporte TEXT,
                         reclamado_por INTEGER DEFAULT 0,
                         fecha_reclamo TEXT DEFAULT 'N/A',
-                        estado TEXT DEFAULT 'disponible')''')
+                        estado TEXT DEFAULT 'disponible',
+                        creditos_liberados INTEGER DEFAULT 0,
+                        en_disputa INTEGER DEFAULT 0,
+                        reportado_por INTEGER DEFAULT 0,
+                        fecha_reporte TEXT DEFAULT 'N/A')''')
+        c.execute('''CREATE TABLE IF NOT EXISTS reportes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        cuenta_id INTEGER,
+                        reportado_por INTEGER,
+                        aportado_por INTEGER,
+                        plataforma TEXT,
+                        correo TEXT,
+                        fecha_reporte TEXT,
+                        estado TEXT DEFAULT 'pendiente',
+                        resuelto_por INTEGER DEFAULT 0,
+                        fecha_resolucion TEXT DEFAULT 'N/A')''')
+        c.execute('''CREATE TABLE IF NOT EXISTS historial_reportes (
+                        usuario_id INTEGER PRIMARY KEY,
+                        total_reportes INTEGER DEFAULT 0,
+                        reportes_confirmados INTEGER DEFAULT 0,
+                        reportes_rechazados INTEGER DEFAULT 0)''')
         conn.commit()
     except Exception as e: print(f"Error DB: {e}")
     finally:
@@ -264,7 +284,6 @@ def consultar_bin(bin_number):
             info_json, fecha = resultado
             if (datetime.now() - datetime.fromisoformat(fecha)).days < 7:
                 return json.loads(info_json)
-
         response = requests.get(f"https://lookup.binlist.net/{bin_number}", timeout=5)
         if response.status_code == 200:
             data = response.json()
@@ -352,14 +371,32 @@ PLATAFORMAS_CUENTAS = ["Spotify", "Netflix", "Disney+", "HBO Max", "Prime Video"
                        "Crunchyroll", "Steam", "Epic Games", "Microsoft", "Adobe",
                        "Canva", "ChatGPT", "Duolingo", "Amazon", "Otro"]
 
+COSTES_CUENTAS = {
+    "Spotify":     {"aportar": 1, "reclamar": 2},
+    "Netflix":     {"aportar": 5, "reclamar": 8},
+    "Disney+":     {"aportar": 3, "reclamar": 5},
+    "HBO Max":     {"aportar": 3, "reclamar": 5},
+    "Prime Video": {"aportar": 2, "reclamar": 4},
+    "Crunchyroll": {"aportar": 2, "reclamar": 3},
+    "Steam":       {"aportar": 4, "reclamar": 6},
+    "Epic Games":  {"aportar": 3, "reclamar": 5},
+    "Microsoft":   {"aportar": 3, "reclamar": 5},
+    "Adobe":       {"aportar": 5, "reclamar": 8},
+    "Canva":       {"aportar": 2, "reclamar": 3},
+    "ChatGPT":     {"aportar": 4, "reclamar": 6},
+    "Duolingo":    {"aportar": 1, "reclamar": 2},
+    "Amazon":      {"aportar": 3, "reclamar": 5},
+    "Otro":        {"aportar": 1, "reclamar": 2},
+}
+
 def guardar_cuenta_pool(plataforma, correo, password, aportado_por):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
         c.execute("INSERT INTO cuentas_pool (plataforma, correo, password, aportado_por, fecha_aporte) VALUES (?, ?, ?, ?, ?)",
                   (plataforma, correo, password, aportado_por, datetime.now().isoformat()))
-        conn.commit(); return True
+        conn.commit(); return c.lastrowid
     except Exception as e:
-        print(f"Error guardar cuenta: {e}"); return False
+        print(f"Error guardar cuenta: {e}"); return None
     finally:
         if 'conn' in locals(): conn.close()
 
@@ -367,7 +404,7 @@ def obtener_cuenta_disponible(plataforma, user_id):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
         c.execute("""SELECT id, correo, password, aportado_por FROM cuentas_pool
-                     WHERE plataforma = ? AND estado = 'disponible' AND aportado_por != ?
+                     WHERE plataforma = ? AND estado = 'disponible' AND en_disputa = 0 AND aportado_por != ?
                      ORDER BY id ASC LIMIT 1""", (plataforma, user_id))
         return c.fetchone()
     except: return None
@@ -387,11 +424,86 @@ def marcar_cuenta_reclamada(cuenta_id, user_id):
 def contar_cuentas_disponibles():
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-        c.execute("SELECT plataforma, COUNT(*) FROM cuentas_pool WHERE estado = 'disponible' GROUP BY plataforma")
+        c.execute("SELECT plataforma, COUNT(*) FROM cuentas_pool WHERE estado = 'disponible' AND en_disputa = 0 GROUP BY plataforma")
         return dict(c.fetchall())
     except: return {}
     finally:
         if 'conn' in locals(): conn.close()
+
+def liberar_creditos_aportador(cuenta_id):
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT aportado_por, plataforma, creditos_liberados FROM cuentas_pool WHERE id = ?", (cuenta_id,))
+        row = c.fetchone()
+        if not row: return False
+        aportado_por, plataforma, liberados = row
+        if liberados == 1: return False
+        recompensa = COSTES_CUENTAS.get(plataforma, {}).get("aportar", 1)
+        c.execute("UPDATE usuarios SET creditos = creditos + ? WHERE id = ?", (recompensa, aportado_por))
+        c.execute("UPDATE cuentas_pool SET creditos_liberados = 1 WHERE id = ?", (cuenta_id,))
+        conn.commit(); return True
+    except: return False
+    finally:
+        if 'conn' in locals(): conn.close()
+
+def crear_reporte(cuenta_id, reportado_por, aportado_por, plataforma, correo):
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("""INSERT INTO reportes (cuenta_id, reportado_por, aportado_por, plataforma, correo, fecha_reporte)
+                     VALUES (?, ?, ?, ?, ?, ?)""",
+                  (cuenta_id, reportado_por, aportado_por, plataforma, correo, datetime.now().isoformat()))
+        c.execute("UPDATE cuentas_pool SET en_disputa = 1, reportado_por = ?, fecha_reporte = ? WHERE id = ?",
+                  (reportado_por, datetime.now().isoformat(), cuenta_id))
+        conn.commit(); return True
+    except: return False
+    finally:
+        if 'conn' in locals(): conn.close()
+
+def contar_reportes_usuario(user_id):
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT total_reportes, reportes_confirmados, reportes_rechazados FROM historial_reportes WHERE usuario_id = ?", (user_id,))
+        row = c.fetchone()
+        if row: return {"total": row[0], "confirmados": row[1], "rechazados": row[2]}
+        return {"total": 0, "confirmados": 0, "rechazados": 0}
+    except: return {"total": 0, "confirmados": 0, "rechazados": 0}
+    finally:
+        if 'conn' in locals(): conn.close()
+
+def actualizar_historial_reporte(user_id, confirmado):
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT usuario_id FROM historial_reportes WHERE usuario_id = ?", (user_id,))
+        if not c.fetchone():
+            c.execute("INSERT INTO historial_reportes (usuario_id) VALUES (?)", (user_id,))
+        c.execute("UPDATE historial_reportes SET total_reportes = total_reportes + 1 WHERE usuario_id = ?", (user_id,))
+        if confirmado:
+            c.execute("UPDATE historial_reportes SET reportes_confirmados = reportes_confirmados + 1 WHERE usuario_id = ?", (user_id,))
+        else:
+            c.execute("UPDATE historial_reportes SET reportes_rechazados = reportes_rechazados + 1 WHERE usuario_id = ?", (user_id,))
+        conn.commit(); return True
+    except: return False
+    finally:
+        if 'conn' in locals(): conn.close()
+
+async def liberar_creditos_antiguos():
+    """Libera créditos de cuentas que llevan más de 7 días sin reclamar."""
+    while True:
+        try:
+            conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+            fecha_limite = (datetime.now() - timedelta(days=7)).isoformat()
+            c.execute("""SELECT id FROM cuentas_pool 
+                         WHERE estado = 'disponible' 
+                         AND creditos_liberados = 0 
+                         AND en_disputa = 0
+                         AND fecha_aporte < ?""", (fecha_limite,))
+            cuentas = c.fetchall()
+            for (cid,) in cuentas:
+                liberar_creditos_aportador(cid)
+            conn.commit(); conn.close()
+        except Exception as e:
+            print(f"Error liberar créditos: {e}")
+        await asyncio.sleep(3600)
 
 # ============ SISTEMA DE SMS ============
 sesiones_sms = {}
@@ -1229,61 +1341,111 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     kb = [[InlineKeyboardButton("⚙️ Re-Gen", callback_data='btn_regen')]]
     await update.message.reply_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
 
-# ============ APORTAR / RECLAMAR CUENTAS ============
+# ============ APORTAR / RECLAMAR CUENTAS (CON BOTONES) ============
 async def aportar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
-    if not context.args:
-        texto = (
-            f"📤 <b>{NOMBRE_BOT} | Aportar Cuenta</b>\n"
-            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"➤ Uso: <code>/aportar Plataforma|Correo|Contraseña</code>\n"
-            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"<b>Ejemplo:</b>\n"
-            f"<code>/aportar Spotify|user@mail.com|Pass123!</code>\n"
-            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"📌 <b>Plataformas válidas:</b>\n{', '.join(PLATAFORMAS_CUENTAS)}"
-        )
-        return await update.message.reply_text(texto, parse_mode='HTML')
-    arg = " ".join(context.args)
-    partes = [p.strip() for p in arg.split('|')]
-    if len(partes) != 3:
-        return await update.message.reply_text("❌ Formato inválido. Usa: <code>/aportar Plataforma|Correo|Contraseña</code>", parse_mode='HTML')
-    plataforma, correo, password = partes
-    plataforma_limpia = plataforma.strip().title()
-    if plataforma_limpia not in PLATAFORMAS_CUENTAS:
-        for p in PLATAFORMAS_CUENTAS:
-            if p.lower() == plataforma_limpia.lower():
-                plataforma_limpia = p; break
-        else:
-            return await update.message.reply_text(
-                f"❌ Plataforma no válida: <code>{plataforma}</code>\n📌 Válidas: {', '.join(PLATAFORMAS_CUENTAS)}", parse_mode='HTML'
-            )
-    if not correo or '@' not in correo:
-        return await update.message.reply_text("❌ Correo inválido.")
-    if not password or len(password) < 3:
-        return await update.message.reply_text("❌ Contraseña demasiado corta.")
+    context.user_data['flujo'] = None
+    keyboard, row = [], []
+    for plat in PLATAFORMAS_CUENTAS:
+        recompensa = COSTES_CUENTAS.get(plat, {}).get("aportar", 1)
+        row.append(InlineKeyboardButton(f"{plat} (+{recompensa})", callback_data=f"aportar_plat_{plat}"))
+        if len(row) == 2: keyboard.append(row); row = []
+    if row: keyboard.append(row)
+    keyboard.append([InlineKeyboardButton("❌ Cancelar", callback_data="aportar_cancel")])
+    await update.message.reply_text(
+        f"📤 <b>{NOMBRE_BOT} | Aportar Cuenta</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"➤ Selecciona la plataforma que vas a aportar:\n"
+        f"<i>Los créditos se retienen hasta que alguien reclame la cuenta.</i>",
+        reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML'
+    )
+
+async def aportar_plataforma_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query; await query.answer()
+    user = query.from_user
+    plataforma = query.data.replace("aportar_plat_", "")
+    if plataforma not in PLATAFORMAS_CUENTAS:
+        return await query.edit_message_text("❌ Plataforma inválida.")
+    recompensa = COSTES_CUENTAS.get(plataforma, {}).get("aportar", 1)
+    context.user_data['flujo'] = {
+        'tipo': 'aportar',
+        'plataforma': plataforma,
+        'recompensa': recompensa,
+        'correo': None,
+        'paso': 'esperando_correo'
+    }
+    await query.edit_message_text(
+        f"📤 <b>{NOMBRE_BOT} | Aportar {plataforma}</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"➤ <b>Recompensa:</b> +{recompensa} crédito(s) retenidos\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"✉️ <b>Envía el correo de la cuenta:</b>\n"
+        f"<i>Escribe el correo en el chat.</i>",
+        parse_mode='HTML'
+    )
+
+async def aportar_recibir_correo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    flujo = context.user_data.get('flujo')
+    if not flujo or flujo.get('tipo') != 'aportar' or flujo.get('paso') != 'esperando_correo':
+        return False
+    correo = update.message.text.strip()
+    if '@' not in correo or len(correo) < 5:
+        await update.message.reply_text("❌ Correo inválido. Intenta de nuevo o usa /aportar para cancelar.")
+        return True
+    flujo['correo'] = correo
+    flujo['paso'] = 'esperando_password'
+    context.user_data['flujo'] = flujo
+    await update.message.reply_text(
+        f"✅ Correo recibido: <code>{correo}</code>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"🔑 <b>Ahora envía la contraseña:</b>\n"
+        f"<i>Escribe la contraseña en el chat.</i>",
+        parse_mode='HTML'
+    )
+    return True
+
+async def aportar_recibir_password(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    flujo = context.user_data.get('flujo')
+    if not flujo or flujo.get('tipo') != 'aportar' or flujo.get('paso') != 'esperando_password':
+        return False
+    password = update.message.text.strip()
+    if len(password) < 3:
+        await update.message.reply_text("❌ Contraseña demasiado corta. Intenta de nuevo.")
+        return True
+    plataforma = flujo['plataforma']
+    correo = flujo['correo']
+    recompensa = flujo['recompensa']
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-        c.execute("SELECT id FROM cuentas_pool WHERE plataforma = ? AND correo = ? AND estado = 'disponible'", (plataforma_limpia, correo))
+        c.execute("SELECT id FROM cuentas_pool WHERE plataforma = ? AND correo = ? AND estado = 'disponible'", (plataforma, correo))
         if c.fetchone():
             conn.close()
-            return await update.message.reply_text("⚠️ Esa cuenta ya está en el pool como disponible.")
+            context.user_data['flujo'] = None
+            await update.message.reply_text("⚠️ Esa cuenta ya está en el pool como disponible.")
+            return True
         conn.close()
     except: pass
-    if guardar_cuenta_pool(plataforma_limpia, correo, password, user.id):
+    cuenta_id = guardar_cuenta_pool(plataforma, correo, password, user.id)
+    context.user_data['flujo'] = None
+    if cuenta_id:
         await update.message.reply_text(
             f"✅ <b>Cuenta aportada correctamente</b>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"➤ <b>Plataforma:</b> {plataforma_limpia}\n"
+            f"➤ <b>Plataforma:</b> {plataforma}\n"
             f"➤ <b>Correo:</b> <code>{correo}</code>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"💰 <b>+{recompensa} crédito(s) retenidos</b>\n"
+            f"<i>Se liberarán cuando alguien reclame la cuenta.</i>\n"
             f"🎁 Ya está disponible para que otro usuario la reclame.",
             parse_mode='HTML'
         )
     else:
         await update.message.reply_text("❌ Error al guardar la cuenta. Intenta de nuevo.")
+    return True
 
 async def reclamar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -1292,15 +1454,20 @@ async def reclamar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     disponibles = contar_cuentas_disponibles()
     if not disponibles:
         return await update.message.reply_text("📭 No hay cuentas disponibles para reclamar ahora mismo.")
+    datos = obtener_usuario(user.id)
+    creditos = datos[7] if datos else 0
     keyboard, row = [], []
     for plat, cant in disponibles.items():
         if cant > 0:
-            row.append(InlineKeyboardButton(f"{plat} ({cant})", callback_data=f"reclamar_{plat}"))
+            costo = COSTES_CUENTAS.get(plat, {}).get("reclamar", 2)
+            row.append(InlineKeyboardButton(f"{plat} ({cant}) -{costo}", callback_data=f"reclamar_{plat}"))
             if len(row) == 2: keyboard.append(row); row = []
     if row: keyboard.append(row)
     keyboard.append([InlineKeyboardButton("❌ Cerrar", callback_data="reclamar_close")])
     await update.message.reply_text(
         f"🎁 <b>{NOMBRE_BOT} | Reclamar Cuenta</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"💎 <b>Tus créditos:</b> {creditos}\n"
         f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         f"➤ Selecciona la plataforma que quieres:",
         reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML'
@@ -1311,6 +1478,20 @@ async def reclamar_plataforma_selected(update: Update, context: ContextTypes.DEF
     user = query.from_user
     plataforma = query.data.replace("reclamar_", "")
     if esta_baneado(user.id): return await query.edit_message_text("🚫 Estás baneado.")
+    datos = obtener_usuario(user.id)
+    creditos = datos[7] if datos else 0
+    costo = COSTES_CUENTAS.get(plataforma, {}).get("reclamar", 2)
+    if creditos < costo:
+        return await query.edit_message_text(
+            f"❌ <b>Créditos insuficientes</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Plataforma:</b> {plataforma}\n"
+            f"➤ <b>Coste:</b> -{costo} créditos\n"
+            f"➤ <b>Tus créditos:</b> {creditos}\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"💡 Aporta cuentas para ganar créditos con /aportar",
+            parse_mode='HTML'
+        )
     cuenta = obtener_cuenta_disponible(plataforma, user.id)
     if not cuenta:
         return await query.edit_message_text(
@@ -1319,6 +1500,11 @@ async def reclamar_plataforma_selected(update: Update, context: ContextTypes.DEF
         )
     cuenta_id, correo, password, aportado_por = cuenta
     if marcar_cuenta_reclamada(cuenta_id, user.id):
+        quitar_creditos(user.id, costo)
+        liberar_creditos_aportador(cuenta_id)
+        recompensa_aportador = COSTES_CUENTAS.get(plataforma, {}).get("aportar", 1)
+        datos = obtener_usuario(user.id)
+        creditos_restantes = datos[7] if datos else 0
         texto = (
             f"🎉 <b>¡Cuenta Reclamada!</b>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
@@ -1326,19 +1512,224 @@ async def reclamar_plataforma_selected(update: Update, context: ContextTypes.DEF
             f"➤ <b>Correo:</b> <code>{correo}</code>\n"
             f"➤ <b>Contraseña:</b> <code>{password}</code>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"⚠️ <i>Esta cuenta ya fue entregada. Si no funciona, contacta al admin.</i>\n"
-            f"💡 <i>Puedes aportar otra cuenta con /aportar</i>"
+            f"💰 <b>-{costo} créditos</b> gastados\n"
+            f"💎 <b>Créditos restantes:</b> {creditos_restantes}\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"⚠️ <i>Si la cuenta no funciona, usa /reportar</i>"
         )
         await query.edit_message_text(texto, parse_mode='HTML')
         try:
             await context.bot.send_message(
                 chat_id=aportado_por,
-                text=f"🔔 <b>Tu cuenta fue reclamada</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Plataforma:</b> {plataforma}\n➤ <b>Correo:</b> <code>{correo}</code>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🎁 Gracias por aportar.",
+                text=f"🔔 <b>Tu cuenta fue reclamada</b>\n"
+                     f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                     f"➤ <b>Plataforma:</b> {plataforma}\n"
+                     f"➤ <b>Correo:</b> <code>{correo}</code>\n"
+                     f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                     f"💰 <b>+{recompensa_aportador} crédito(s) liberados</b>\n"
+                     f"🎁 Gracias por aportar.",
                 parse_mode='HTML'
             )
         except: pass
     else:
         await query.edit_message_text("❌ Error al reclamar la cuenta. Intenta de nuevo.")
+
+async def reportar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
+    if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Ve más despacio.")
+    hist = contar_reportes_usuario(user.id)
+    if hist["rechazados"] >= 3:
+        return await update.message.reply_text(
+            "🚫 Has hecho demasiados reportes falsos. No puedes reportar más cuentas.\n"
+            "Contacta al admin si crees que es un error."
+        )
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("""SELECT id, plataforma, correo FROM cuentas_pool 
+                     WHERE reclamado_por = ? AND estado = 'reclamada' AND en_disputa = 0
+                     ORDER BY fecha_reclamo DESC LIMIT 5""", (user.id,))
+        cuentas = c.fetchall()
+    except: cuentas = []
+    finally:
+        if 'conn' in locals(): conn.close()
+    if not cuentas:
+        return await update.message.reply_text("❌ No tienes cuentas reclamadas recientes para reportar.")
+    keyboard = []
+    for cid, plat, correo in cuentas:
+        keyboard.append([InlineKeyboardButton(
+            f"⚠️ Reportar {plat} ({correo[:15]}...)",
+            callback_data=f"reportar_{cid}"
+        )])
+    keyboard.append([InlineKeyboardButton("❌ Cerrar", callback_data="reportar_close")])
+    await update.message.reply_text(
+        f"⚠️ <b>{NOMBRE_BOT} | Reportar Cuenta</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"➤ Selecciona la cuenta que no funciona:\n"
+        f"<i>El admin revisará tu reporte antes de actuar.</i>",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+        parse_mode='HTML'
+    )
+
+async def reportar_cuenta_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query; await query.answer()
+    user = query.from_user
+    cuenta_id = int(query.data.replace("reportar_", ""))
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("""SELECT plataforma, correo, aportado_por FROM cuentas_pool 
+                     WHERE id = ? AND reclamado_por = ? AND estado = 'reclamada' AND en_disputa = 0""",
+                  (cuenta_id, user.id))
+        row = c.fetchone()
+    except: row = None
+    finally:
+        if 'conn' in locals(): conn.close()
+    if not row:
+        return await query.edit_message_text("❌ Cuenta no válida o ya reportada.")
+    plataforma, correo, aportado_por = row
+    if crear_reporte(cuenta_id, user.id, aportado_por, plataforma, correo):
+        await query.edit_message_text(
+            f"⏳ <b>Reporte enviado</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Plataforma:</b> {plataforma}\n"
+            f"➤ <b>Correo:</b> <code>{correo}</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"El admin revisará el caso. Si se confirma que la cuenta es inválida, "
+            f"recuperarás tus créditos y el aportador los perderá.\n"
+            f"<i>Mientras tanto, la cuenta queda en disputa.</i>",
+            parse_mode='HTML'
+        )
+        hist_b = contar_reportes_usuario(user.id)
+        hist_a = contar_reportes_usuario(aportado_por)
+        texto_admin = (
+            f"⚠️ <b>NUEVO REPORTE DE CUENTA</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Plataforma:</b> {plataforma}\n"
+            f"➤ <b>Correo:</b> <code>{correo}</code>\n"
+            f"➤ <b>Aportador:</b> <a href='tg://user?id={aportado_por}'>{aportado_por}</a> "
+            f"(reportes: {hist_a['total']}, confirmados: {hist_a['confirmados']})\n"
+            f"➤ <b>Reclamador:</b> <a href='tg://user?id={user.id}'>{user.id}</a> "
+            f"(reportes: {hist_b['total']}, confirmados: {hist_b['confirmados']}, rechazados: {hist_b['rechazados']})\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Cuenta ID:</b> <code>{cuenta_id}</code>"
+        )
+        kb_admin = [
+            [InlineKeyboardButton("✅ Confirmar inválida", callback_data=f"admin_report_ok_{cuenta_id}")],
+            [InlineKeyboardButton("❌ Rechazar reporte", callback_data=f"admin_report_no_{cuenta_id}")]
+        ]
+        try:
+            await context.bot.send_message(chat_id=OWNER_ID, text=texto_admin, reply_markup=InlineKeyboardMarkup(kb_admin), parse_mode='HTML')
+        except: pass
+    else:
+        await query.edit_message_text("❌ Error al crear el reporte.")
+
+# ============ ADMIN RESOLVER REPORTES ============
+async def admin_resolver_reporte(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query; await query.answer()
+    if not es_admin(update.effective_user.id):
+        return await query.answer("❌ No permisos.", show_alert=True)
+    data = query.data
+    if data.startswith("admin_report_ok_"):
+        cuenta_id = int(data.replace("admin_report_ok_", ""))
+        confirmado = True
+    elif data.startswith("admin_report_no_"):
+        cuenta_id = int(data.replace("admin_report_no_", ""))
+        confirmado = False
+    else: return
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT plataforma, correo, aportado_por, reportado_por FROM cuentas_pool WHERE id = ?", (cuenta_id,))
+        row = c.fetchone()
+    except: row = None
+    finally:
+        if 'conn' in locals(): conn.close()
+    if not row:
+        return await query.edit_message_text("❌ Cuenta no encontrada.")
+    plataforma, correo, aportado_por, reportado_por = row
+    if confirmado:
+        try:
+            conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+            costo = COSTES_CUENTAS.get(plataforma, {}).get("reclamar", 2)
+            recompensa = COSTES_CUENTAS.get(plataforma, {}).get("aportar", 1)
+            c.execute("UPDATE usuarios SET creditos = creditos + ? WHERE id = ?", (costo, reportado_por))
+            c.execute("SELECT creditos_liberados FROM cuentas_pool WHERE id = ?", (cuenta_id,))
+            liberados = c.fetchone()[0]
+            if liberados == 1:
+                c.execute("UPDATE usuarios SET creditos = MAX(0, creditos - ?) WHERE id = ?", (recompensa, aportado_por))
+            c.execute("UPDATE cuentas_pool SET estado = 'reportada' WHERE id = ?", (cuenta_id,))
+            c.execute("UPDATE reportes SET estado = 'confirmado', resuelto_por = ?, fecha_resolucion = ? WHERE cuenta_id = ? AND estado = 'pendiente'",
+                      (update.effective_user.id, datetime.now().isoformat(), cuenta_id))
+            conn.commit()
+        except: pass
+        finally:
+            if 'conn' in locals(): conn.close()
+        actualizar_historial_reporte(reportado_por, True)
+        await query.edit_message_text(
+            f"✅ <b>Reporte confirmado</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Plataforma:</b> {plataforma}\n"
+            f"➤ <b>Correo:</b> <code>{correo}</code>\n"
+            f"➤ Se devolvieron créditos al reclamador.\n"
+            f"➤ Se revocaron créditos al aportador.\n"
+            f"➤ Cuenta eliminada del pool.",
+            parse_mode='HTML'
+        )
+        try:
+            await context.bot.send_message(
+                chat_id=reportado_por,
+                text=f"✅ <b>Tu reporte fue confirmado</b>\n"
+                     f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                     f"➤ <b>Plataforma:</b> {plataforma}\n"
+                     f"➤ <b>Correo:</b> <code>{correo}</code>\n"
+                     f"💰 Se te devolvieron los créditos.\n"
+                     f"⚠️ La cuenta fue eliminada del pool.",
+                parse_mode='HTML'
+            )
+        except: pass
+        try:
+            await context.bot.send_message(
+                chat_id=aportado_por,
+                text=f"⚠️ <b>Tu cuenta fue reportada como inválida</b>\n"
+                     f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                     f"➤ <b>Plataforma:</b> {plataforma}\n"
+                     f"➤ <b>Correo:</b> <code>{correo}</code>\n"
+                     f"💰 Los créditos fueron revocados.\n"
+                     f"⚠️ Si esto es un error, contacta al admin.",
+                parse_mode='HTML'
+            )
+        except: pass
+    else:
+        try:
+            conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+            c.execute("UPDATE cuentas_pool SET en_disputa = 0, reportado_por = 0 WHERE id = ?", (cuenta_id,))
+            c.execute("UPDATE reportes SET estado = 'rechazado', resuelto_por = ?, fecha_resolucion = ? WHERE cuenta_id = ? AND estado = 'pendiente'",
+                      (update.effective_user.id, datetime.now().isoformat(), cuenta_id))
+            conn.commit()
+        except: pass
+        finally:
+            if 'conn' in locals(): conn.close()
+        actualizar_historial_reporte(reportado_por, False)
+        await query.edit_message_text(
+            f"❌ <b>Reporte rechazado</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Plataforma:</b> {plataforma}\n"
+            f"➤ <b>Correo:</b> <code>{correo}</code>\n"
+            f"➤ La cuenta se restauró en el pool.\n"
+            f"➤ El reportador fue penalizado en su historial.",
+            parse_mode='HTML'
+        )
+        try:
+            await context.bot.send_message(
+                chat_id=reportado_por,
+                text=f"❌ <b>Tu reporte fue rechazado</b>\n"
+                     f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                     f"➤ <b>Plataforma:</b> {plataforma}\n"
+                     f"➤ <b>Correo:</b> <code>{correo}</code>\n"
+                     f"⚠️ La cuenta fue restaurada en el pool.\n"
+                     f"⚠️ Se registró el reporte falso en tu historial.",
+                parse_mode='HTML'
+            )
+        except: pass
 
 # ============ COMANDOS BÁSICOS ============
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1378,7 +1769,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmds_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
-    caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 25\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.6 ⚡️"
+    caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 27\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.7 ⚡️"
     keyboard = [
         [InlineKeyboardButton("⚡ Gateways", callback_data='menu_gateways'), InlineKeyboardButton("⚙️ Tools", callback_data='menu_tools')],
         [InlineKeyboardButton("📰 References ↗", url="https://t.me/tu_canal"), InlineKeyboardButton("🆓 Free Group ↗", url="https://t.me/tu_grupo")],
@@ -1393,7 +1784,7 @@ async def me_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     datos = obtener_usuario(user.id) or (user.id, user.first_name, "N/A", 0, 0, 0, "N/A", 0, "N/A")
     uid, nombre, username, es_vip_val, baneado, crds, expiracion, creditos, ultimo_diario = datos
     rol = "FUNDADOR" if es_owner(uid) else "ADMIN" if es_admin(uid) else "USER"
-    texto = f"🦾 <b>{NOMBRE_BOT} | User Info</b> ⛈\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 <b>User:</b> {nombre} (<code>{uid}</code>)\n🔘 <b>Username:</b> {username}\n🔘 <b>Plan:</b> PREMIUM | Role: {rol}\n🔘 <b>Status:</b> {'BANNED 🚫' if baneado else 'ACTIVE 🟢'}\n🔘 <b>Créditos:</b> {creditos}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.6 ⛈"
+    texto = f"🦾 <b>{NOMBRE_BOT} | User Info</b> ⛈\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 <b>User:</b> {nombre} (<code>{uid}</code>)\n🔘 <b>Username:</b> {username}\n🔘 <b>Plan:</b> PREMIUM | Role: {rol}\n🔘 <b>Status:</b> {'BANNED 🚫' if baneado else 'ACTIVE 🟢'}\n🔘 <b>Créditos:</b> {creditos}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.7 ⛈"
     await update.message.reply_text(texto, parse_mode='HTML')
 
 async def daily_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1648,6 +2039,15 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query; await query.answer()
     user = query.from_user
 
+    if query.data.startswith('aportar_plat_'):
+        await aportar_plataforma_selected(update, context)
+        return
+    if query.data == 'aportar_cancel':
+        context.user_data['flujo'] = None
+        try: await query.message.delete()
+        except: pass
+        return
+
     if query.data.startswith('reactivar_'):
         partes = query.data.split('_')
         if len(partes) >= 4:
@@ -1707,6 +2107,15 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif query.data == 'reclamar_close':
         try: await query.message.delete()
         except: pass
+
+    elif query.data.startswith('reportar_') and query.data != 'reportar_close':
+        await reportar_cuenta_selected(update, context)
+    elif query.data == 'reportar_close':
+        try: await query.message.delete()
+        except: pass
+
+    elif query.data.startswith('admin_report_ok_') or query.data.startswith('admin_report_no_'):
+        await admin_resolver_reporte(update, context)
 
     elif query.data == 'btn_regen_dir':
         codigo = ultima_dir.get(user.id)
@@ -1808,6 +2217,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "2️⃣3️⃣ `/sms_todos` - Ver todos los limpios (Owner)\n"
             "2️⃣4️⃣ `/aportar` - Aportar cuenta al pool\n"
             "2️⃣5️⃣ `/reclamar` - Reclamar cuenta disponible\n"
+            "2️⃣6️⃣ `/reportar` - Reportar cuenta inválida\n"
             "<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             "💡 <i>Página 2 de 2</i>"
         )
@@ -1816,7 +2226,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except: pass
 
     elif query.data == 'btn_back_main':
-        caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 25\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.6 ⚡️"
+        caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 27\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.7 ⚡️"
         keyboard = [[InlineKeyboardButton("⚡ Gateways", callback_data='menu_gateways'), InlineKeyboardButton("⚙️ Tools", callback_data='menu_tools')], [InlineKeyboardButton("📈 Updates ↗", url="https://t.me/tu_canal")]]
         if es_admin(user.id): keyboard.append([InlineKeyboardButton("👑 Panel de Control", callback_data='owner_panel')])
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
@@ -1867,7 +2277,19 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'sms_todos': await sms_todos_cmd(update, context)
         elif cmd == 'aportar': await aportar_cmd(update, context)
         elif cmd == 'reclamar': await reclamar_cmd(update, context)
+        elif cmd == 'reportar': await reportar_cmd(update, context)
         else: await update.message.reply_text("❌ Comando no reconocido. Usa /cmds para ver la lista.")
+        return
+
+    # ============ FLUJO DE APORTAR (texto libre) ============
+    flujo = context.user_data.get('flujo')
+    if flujo and flujo.get('tipo') == 'aportar':
+        if flujo.get('paso') == 'esperando_correo':
+            await aportar_recibir_correo(update, context)
+            return
+        elif flujo.get('paso') == 'esperando_password':
+            await aportar_recibir_password(update, context)
+            return
 
 # ============ ARRANQUE ============
 async def post_init(application: Application) -> None:
@@ -1875,8 +2297,10 @@ async def post_init(application: Application) -> None:
     bucle_principal = asyncio.get_running_loop()
     asyncio.create_task(descargar_worker())
     asyncio.create_task(monitor_nuevos_numeros(application))
+    asyncio.create_task(liberar_creditos_antiguos())
     print("✅ Worker de descargas iniciado.")
-    print("✅ Monitor de números iniciado (Recolección horaria).")
+    print("✅ Monitor de números iniciado.")
+    print("✅ Liberador de créditos iniciado.")
     print("✅ Bucle principal guardado.")
 
 def main():
@@ -1920,10 +2344,11 @@ def main():
     app.add_handler(CommandHandler("sms_todos", sms_todos_cmd))
     app.add_handler(CommandHandler("aportar", aportar_cmd))
     app.add_handler(CommandHandler("reclamar", reclamar_cmd))
+    app.add_handler(CommandHandler("reportar", reportar_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, recibir_captcha))
-    print("🌸 Bot Sukuna Chk iniciado (Versión 41.6 - Pool de cuentas + /sms con info + /dir coherente).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 41.7 - Pool con botones + créditos + reportes).")
     try:
         app.run_polling()
     except Exception as e:
