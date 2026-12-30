@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 41.7 - Pool con botones + créditos retenidos + reportes admin
+Versión 41.8 - Pool con país + verificación admin + keys + doble crédito
 """
 
 import re
@@ -16,6 +16,7 @@ import threading
 import asyncio
 import html
 import tempfile
+import uuid
 import requests
 import phonenumbers
 import string
@@ -96,7 +97,11 @@ def init_db():
                         id INTEGER PRIMARY KEY, nombre TEXT, username TEXT,
                         fecha_registro TEXT, es_vip INTEGER DEFAULT 0, esta_baneado INTEGER DEFAULT 0,
                         crds_usadas INTEGER DEFAULT 0, fecha_expiracion TEXT DEFAULT 'N/A',
-                        creditos INTEGER DEFAULT 0, ultimo_diario TEXT DEFAULT 'N/A')''')
+                        creditos INTEGER DEFAULT 0, ultimo_diario TEXT DEFAULT 'N/A',
+                        creditos_gate INTEGER DEFAULT 0)''')
+        try:
+            c.execute("ALTER TABLE usuarios ADD COLUMN creditos_gate INTEGER DEFAULT 0")
+        except: pass
         c.execute('''CREATE TABLE IF NOT EXISTS lives_guardadas (id INTEGER PRIMARY KEY AUTOINCREMENT, tarjeta TEXT, usuario_id INTEGER, fecha TEXT)''')
         c.execute('''CREATE TABLE IF NOT EXISTS config (clave TEXT PRIMARY KEY, valor TEXT)''')
         c.execute('''CREATE TABLE IF NOT EXISTS rate_limit (usuario_id INTEGER, timestamp REAL)''')
@@ -118,11 +123,14 @@ def init_db():
                         fecha_aporte TEXT,
                         reclamado_por INTEGER DEFAULT 0,
                         fecha_reclamo TEXT DEFAULT 'N/A',
-                        estado TEXT DEFAULT 'disponible',
+                        estado TEXT DEFAULT 'pendiente',
                         creditos_liberados INTEGER DEFAULT 0,
                         en_disputa INTEGER DEFAULT 0,
                         reportado_por INTEGER DEFAULT 0,
-                        fecha_reporte TEXT DEFAULT 'N/A')''')
+                        fecha_reporte TEXT DEFAULT 'N/A',
+                        pais_cuenta TEXT DEFAULT 'N/A',
+                        verificado_por INTEGER DEFAULT 0,
+                        fecha_verificacion TEXT DEFAULT 'N/A')''')
         c.execute('''CREATE TABLE IF NOT EXISTS reportes (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         cuenta_id INTEGER,
@@ -139,6 +147,17 @@ def init_db():
                         total_reportes INTEGER DEFAULT 0,
                         reportes_confirmados INTEGER DEFAULT 0,
                         reportes_rechazados INTEGER DEFAULT 0)''')
+        c.execute('''CREATE TABLE IF NOT EXISTS keys (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        key TEXT UNIQUE,
+                        dias_vip INTEGER DEFAULT 0,
+                        creditos_cuenta INTEGER DEFAULT 0,
+                        creditos_gate INTEGER DEFAULT 0,
+                        creada_por INTEGER,
+                        fecha_creacion TEXT,
+                        usada_por INTEGER DEFAULT 0,
+                        fecha_uso TEXT DEFAULT 'N/A',
+                        estado TEXT DEFAULT 'disponible')''')
         conn.commit()
     except Exception as e: print(f"Error DB: {e}")
     finally:
@@ -194,7 +213,7 @@ def banear_usuario(uid, estado):
 def obtener_usuario(uid):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-        c.execute("SELECT id, nombre, username, es_vip, esta_baneado, crds_usadas, fecha_expiracion, creditos, ultimo_diario FROM usuarios WHERE id = ?", (uid,))
+        c.execute("SELECT id, nombre, username, es_vip, esta_baneado, crds_usadas, fecha_expiracion, creditos, ultimo_diario, creditos_gate FROM usuarios WHERE id = ?", (uid,))
         return c.fetchone()
     except: return None
     finally:
@@ -236,6 +255,24 @@ def quitar_creditos(uid, cantidad):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
         c.execute("UPDATE usuarios SET creditos = creditos - ? WHERE id = ?", (cantidad, uid)); conn.commit()
+    except: pass
+    finally:
+        if 'conn' in locals(): conn.close()
+
+def agregar_creditos_gate(uid, cantidad):
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("UPDATE usuarios SET creditos_gate = creditos_gate + ? WHERE id = ?", (cantidad, uid))
+        conn.commit()
+    except: pass
+    finally:
+        if 'conn' in locals(): conn.close()
+
+def quitar_creditos_gate(uid, cantidad):
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("UPDATE usuarios SET creditos_gate = creditos_gate - ? WHERE id = ?", (cantidad, uid))
+        conn.commit()
     except: pass
     finally:
         if 'conn' in locals(): conn.close()
@@ -389,11 +426,13 @@ COSTES_CUENTAS = {
     "Otro":        {"aportar": 1, "reclamar": 2},
 }
 
-def guardar_cuenta_pool(plataforma, correo, password, aportado_por):
+def guardar_cuenta_pool(plataforma, correo, password, aportado_por, pais_cuenta="N/A"):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-        c.execute("INSERT INTO cuentas_pool (plataforma, correo, password, aportado_por, fecha_aporte) VALUES (?, ?, ?, ?, ?)",
-                  (plataforma, correo, password, aportado_por, datetime.now().isoformat()))
+        c.execute("""INSERT INTO cuentas_pool 
+                     (plataforma, correo, password, aportado_por, fecha_aporte, estado, pais_cuenta)
+                     VALUES (?, ?, ?, ?, ?, 'pendiente', ?)""",
+                  (plataforma, correo, password, aportado_por, datetime.now().isoformat(), pais_cuenta))
         conn.commit(); return c.lastrowid
     except Exception as e:
         print(f"Error guardar cuenta: {e}"); return None
@@ -403,7 +442,7 @@ def guardar_cuenta_pool(plataforma, correo, password, aportado_por):
 def obtener_cuenta_disponible(plataforma, user_id):
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-        c.execute("""SELECT id, correo, password, aportado_por FROM cuentas_pool
+        c.execute("""SELECT id, correo, password, aportado_por, pais_cuenta FROM cuentas_pool
                      WHERE plataforma = ? AND estado = 'disponible' AND en_disputa = 0 AND aportado_por != ?
                      ORDER BY id ASC LIMIT 1""", (plataforma, user_id))
         return c.fetchone()
@@ -486,24 +525,41 @@ def actualizar_historial_reporte(user_id, confirmado):
     finally:
         if 'conn' in locals(): conn.close()
 
-async def liberar_creditos_antiguos():
-    """Libera créditos de cuentas que llevan más de 7 días sin reclamar."""
-    while True:
-        try:
-            conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-            fecha_limite = (datetime.now() - timedelta(days=7)).isoformat()
-            c.execute("""SELECT id FROM cuentas_pool 
-                         WHERE estado = 'disponible' 
-                         AND creditos_liberados = 0 
-                         AND en_disputa = 0
-                         AND fecha_aporte < ?""", (fecha_limite,))
-            cuentas = c.fetchall()
-            for (cid,) in cuentas:
-                liberar_creditos_aportador(cid)
-            conn.commit(); conn.close()
-        except Exception as e:
-            print(f"Error liberar créditos: {e}")
-        await asyncio.sleep(3600)
+# ============ KEYS ============
+def generar_key():
+    return f"SUKUNA-{uuid.uuid4().hex[:4].upper()}-{uuid.uuid4().hex[:4].upper()}"
+
+def crear_key(dias_vip, creditos_cuenta, creditos_gate, creada_por):
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        key = generar_key()
+        c.execute("""INSERT INTO keys (key, dias_vip, creditos_cuenta, creditos_gate, creada_por, fecha_creacion)
+                     VALUES (?, ?, ?, ?, ?, ?)""",
+                  (key, dias_vip, creditos_cuenta, creditos_gate, creada_por, datetime.now().isoformat()))
+        conn.commit(); return key
+    except Exception as e:
+        print(f"Error crear key: {e}"); return None
+    finally:
+        if 'conn' in locals(): conn.close()
+
+def obtener_key(key):
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT id, dias_vip, creditos_cuenta, creditos_gate, estado, usada_por FROM keys WHERE key = ?", (key,))
+        return c.fetchone()
+    except: return None
+    finally:
+        if 'conn' in locals(): conn.close()
+
+def marcar_key_usada(key_id, user_id):
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("UPDATE keys SET estado = 'usada', usada_por = ?, fecha_uso = ? WHERE id = ?",
+                  (user_id, datetime.now().isoformat(), key_id))
+        conn.commit(); return True
+    except: return False
+    finally:
+        if 'conn' in locals(): conn.close()
 
 # ============ SISTEMA DE SMS ============
 sesiones_sms = {}
@@ -568,6 +624,8 @@ async def sms_menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not SMS_DISPONIBLE: return await update.message.reply_text("❌ El servicio de SMS no está disponible.")
     _cancelar_sesion_sms(user.id)
+    datos = obtener_usuario(user.id)
+    creditos_gate = datos[9] if datos and len(datos) > 9 else 0
     keyboard, row = [], []
     for nombre in PLATAFORMAS:
         row.append(InlineKeyboardButton(nombre, callback_data=f"sms_plat_{nombre}"))
@@ -575,7 +633,10 @@ async def sms_menu_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if row: keyboard.append(row)
     keyboard.append([InlineKeyboardButton("❌ Cerrar", callback_data="sms_close")])
     await update.message.reply_text(
-        f"📱 <b>{NOMBRE_BOT} | SMS Virtual</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ Selecciona la plataforma:",
+        f"📱 <b>{NOMBRE_BOT} | SMS Virtual</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"💰 <b>Coste:</b> 1 crédito de gate por número\n"
+        f"💎 <b>Créditos gate:</b> {creditos_gate}\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ Selecciona la plataforma:",
         reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML'
     )
 
@@ -637,9 +698,24 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
     user = query.from_user
     pais = query.data.replace("sms_pais_", "")
     plataforma = context.user_data.get('sms_plataforma', 'Desconocida')
+    
+    datos = obtener_usuario(user.id)
+    creditos_gate = datos[9] if datos and len(datos) > 9 else 0
+    if creditos_gate < 1:
+        return await query.edit_message_text(
+            f"❌ <b>Créditos de gate insuficientes</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Coste:</b> -1 crédito de gate\n"
+            f"➤ <b>Tus créditos gate:</b> {creditos_gate}\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"💡 Canjea una key con /claim para obtener más.",
+            parse_mode='HTML'
+        )
+    
     sesion = sesiones_sms.get(user.id)
     if sesion and sesion.get("task") and not sesion["task"].done():
         return await query.edit_message_text("⏳ Ya tienes una escucha activa. Usa /sms para cancelarla.")
+    
     await query.edit_message_text(f"⏳ Obteniendo el mejor número para {plataforma} en {pais}...")
     try:
         client = TempNumberClient()
@@ -671,6 +747,11 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
             return await query.edit_message_text(
                 f"⚠️ No se encontraron números limpios para {plataforma} en {pais}.\nIntenta con otro país o plataforma."
             )
+        
+        quitar_creditos_gate(user.id, 1)
+        datos = obtener_usuario(user.id)
+        creditos_gate_restantes = datos[9] if datos and len(datos) > 9 else 0
+        
         guardar_numero_usado(numero_elegido)
         tiempo_inicio = time.time()
         info_numero = ""
@@ -690,8 +771,13 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
             f"➤ <b>Plataforma:</b> {plataforma}\n➤ <b>País seleccionado:</b> {pais}\n"
             f"➤ <b>Número:</b> <code>{numero_elegido}</code>\n"
             f"{info_numero}"
-            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ Úsalo en <b>{plataforma}</b>.\n"
-            f"➤ <b>El bot está escuchando (3 min)...</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"💰 <b>-1 crédito de gate</b>\n"
+            f"💎 <b>Créditos gate restantes:</b> {creditos_gate_restantes}\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ Úsalo en <b>{plataforma}</b>.\n"
+            f"➤ <b>El bot está escuchando (3 min)...</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"⚠️ <i>Solo se enviarán SMS nuevos.</i>"
         )
         pais_encoded = pais.replace(' ', '_')
@@ -872,7 +958,7 @@ async def monitor_nuevos_numeros(app):
         except Exception as e: print(f"Error en monitor: {e}")
         await asyncio.sleep(900)
 
-# ============ CREADOR DE CUENTAS / COOKIES AMAZON CON CAPTCHA ============
+# ============ CREADOR DE CUENTAS / COOKIES AMAZON ============
 def cerrar_driver(driver):
     try:
         if driver is not None: driver.quit()
@@ -1341,7 +1427,7 @@ async def gen_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     kb = [[InlineKeyboardButton("⚙️ Re-Gen", callback_data='btn_regen')]]
     await update.message.reply_text(texto, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
 
-# ============ APORTAR / RECLAMAR CUENTAS (CON BOTONES) ============
+# ============ APORTAR / RECLAMAR / REPORTAR ============
 async def aportar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
@@ -1358,7 +1444,7 @@ async def aportar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"📤 <b>{NOMBRE_BOT} | Aportar Cuenta</b>\n"
         f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         f"➤ Selecciona la plataforma que vas a aportar:\n"
-        f"<i>Los créditos se retienen hasta que alguien reclame la cuenta.</i>",
+        f"<i>Los créditos se dan cuando el admin verifique la cuenta.</i>",
         reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML'
     )
 
@@ -1373,18 +1459,39 @@ async def aportar_plataforma_selected(update: Update, context: ContextTypes.DEFA
         'tipo': 'aportar',
         'plataforma': plataforma,
         'recompensa': recompensa,
+        'pais_cuenta': None,
         'correo': None,
-        'paso': 'esperando_correo'
+        'paso': 'esperando_pais'
     }
     await query.edit_message_text(
         f"📤 <b>{NOMBRE_BOT} | Aportar {plataforma}</b>\n"
         f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-        f"➤ <b>Recompensa:</b> +{recompensa} crédito(s) retenidos\n"
+        f"➤ <b>Recompensa:</b> +{recompensa} crédito(s)\n"
         f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-        f"✉️ <b>Envía el correo de la cuenta:</b>\n"
-        f"<i>Escribe el correo en el chat.</i>",
+        f"🌍 <b>Envía el país donde fue creada la cuenta:</b>\n"
+        f"<i>Ejemplo: Estados Unidos, México, España...</i>",
         parse_mode='HTML'
     )
+
+async def aportar_recibir_pais(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    flujo = context.user_data.get('flujo')
+    if not flujo or flujo.get('tipo') != 'aportar' or flujo.get('paso') != 'esperando_pais':
+        return False
+    pais = update.message.text.strip()
+    if len(pais) < 2 or len(pais) > 40:
+        await update.message.reply_text("❌ País inválido. Escribe un país válido (ej: Estados Unidos).")
+        return True
+    flujo['pais_cuenta'] = pais
+    flujo['paso'] = 'esperando_correo'
+    context.user_data['flujo'] = flujo
+    await update.message.reply_text(
+        f"✅ País recibido: <b>{pais}</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"✉️ <b>Ahora envía el correo de la cuenta:</b>",
+        parse_mode='HTML'
+    )
+    return True
 
 async def aportar_recibir_correo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -1393,7 +1500,7 @@ async def aportar_recibir_correo(update: Update, context: ContextTypes.DEFAULT_T
         return False
     correo = update.message.text.strip()
     if '@' not in correo or len(correo) < 5:
-        await update.message.reply_text("❌ Correo inválido. Intenta de nuevo o usa /aportar para cancelar.")
+        await update.message.reply_text("❌ Correo inválido. Intenta de nuevo.")
         return True
     flujo['correo'] = correo
     flujo['paso'] = 'esperando_password'
@@ -1401,8 +1508,7 @@ async def aportar_recibir_correo(update: Update, context: ContextTypes.DEFAULT_T
     await update.message.reply_text(
         f"✅ Correo recibido: <code>{correo}</code>\n"
         f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-        f"🔑 <b>Ahora envía la contraseña:</b>\n"
-        f"<i>Escribe la contraseña en el chat.</i>",
+        f"🔑 <b>Ahora envía la contraseña:</b>",
         parse_mode='HTML'
     )
     return True
@@ -1418,31 +1524,52 @@ async def aportar_recibir_password(update: Update, context: ContextTypes.DEFAULT
         return True
     plataforma = flujo['plataforma']
     correo = flujo['correo']
+    pais_cuenta = flujo.get('pais_cuenta', 'N/A')
     recompensa = flujo['recompensa']
     try:
         conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
-        c.execute("SELECT id FROM cuentas_pool WHERE plataforma = ? AND correo = ? AND estado = 'disponible'", (plataforma, correo))
+        c.execute("SELECT id FROM cuentas_pool WHERE plataforma = ? AND correo = ? AND estado IN ('disponible','pendiente')", (plataforma, correo))
         if c.fetchone():
             conn.close()
             context.user_data['flujo'] = None
-            await update.message.reply_text("⚠️ Esa cuenta ya está en el pool como disponible.")
+            await update.message.reply_text("⚠️ Esa cuenta ya está en el pool.")
             return True
         conn.close()
     except: pass
-    cuenta_id = guardar_cuenta_pool(plataforma, correo, password, user.id)
+    cuenta_id = guardar_cuenta_pool(plataforma, correo, password, user.id, pais_cuenta)
     context.user_data['flujo'] = None
     if cuenta_id:
         await update.message.reply_text(
-            f"✅ <b>Cuenta aportada correctamente</b>\n"
+            f"✅ <b>Cuenta enviada para verificación</b>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"➤ <b>Plataforma:</b> {plataforma}\n"
+            f"➤ <b>País de la cuenta:</b> {pais_cuenta}\n"
             f"➤ <b>Correo:</b> <code>{correo}</code>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"💰 <b>+{recompensa} crédito(s) retenidos</b>\n"
-            f"<i>Se liberarán cuando alguien reclame la cuenta.</i>\n"
-            f"🎁 Ya está disponible para que otro usuario la reclame.",
+            f"⏳ <b>Estado:</b> Pendiente de verificación por admin\n"
+            f"💰 <b>Créditos:</b> +{recompensa} se darán cuando el admin confirme",
             parse_mode='HTML'
         )
+        texto_admin = (
+            f"🆕 <b>NUEVA CUENTA PARA VERIFICAR</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Plataforma:</b> {plataforma}\n"
+            f"➤ <b>País de la cuenta:</b> {pais_cuenta}\n"
+            f"➤ <b>Correo:</b> <code>{correo}</code>\n"
+            f"➤ <b>Contraseña:</b> <code>{password}</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Aportador:</b> <a href='tg://user?id={user.id}'>{user.first_name}</a> (ID: <code>{user.id}</code>)\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Recompensa:</b> +{recompensa} créditos\n"
+            f"➤ <b>Cuenta ID:</b> <code>{cuenta_id}</code>"
+        )
+        kb_admin = [
+            [InlineKeyboardButton("✅ Verificar y dar créditos", callback_data=f"admin_verif_ok_{cuenta_id}")],
+            [InlineKeyboardButton("❌ Rechazar cuenta", callback_data=f"admin_verif_no_{cuenta_id}")]
+        ]
+        try:
+            await context.bot.send_message(chat_id=OWNER_ID, text=texto_admin, reply_markup=InlineKeyboardMarkup(kb_admin), parse_mode='HTML')
+        except: pass
     else:
         await update.message.reply_text("❌ Error al guardar la cuenta. Intenta de nuevo.")
     return True
@@ -1467,7 +1594,7 @@ async def reclamar_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         f"🎁 <b>{NOMBRE_BOT} | Reclamar Cuenta</b>\n"
         f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-        f"💎 <b>Tus créditos:</b> {creditos}\n"
+        f"💎 <b>Tus créditos cuenta:</b> {creditos}\n"
         f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         f"➤ Selecciona la plataforma que quieres:",
         reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML'
@@ -1483,11 +1610,11 @@ async def reclamar_plataforma_selected(update: Update, context: ContextTypes.DEF
     costo = COSTES_CUENTAS.get(plataforma, {}).get("reclamar", 2)
     if creditos < costo:
         return await query.edit_message_text(
-            f"❌ <b>Créditos insuficientes</b>\n"
+            f"❌ <b>Créditos de cuenta insuficientes</b>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"➤ <b>Plataforma:</b> {plataforma}\n"
-            f"➤ <b>Coste:</b> -{costo} créditos\n"
-            f"➤ <b>Tus créditos:</b> {creditos}\n"
+            f"➤ <b>Coste:</b> -{costo} créditos cuenta\n"
+            f"➤ <b>Tus créditos cuenta:</b> {creditos}\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"💡 Aporta cuentas para ganar créditos con /aportar",
             parse_mode='HTML'
@@ -1498,21 +1625,20 @@ async def reclamar_plataforma_selected(update: Update, context: ContextTypes.DEF
             f"⚠️ No hay cuentas disponibles de <b>{plataforma}</b> que puedas reclamar.\n"
             f"<i>(No puedes reclamar cuentas que tú mismo aportaste)</i>", parse_mode='HTML'
         )
-    cuenta_id, correo, password, aportado_por = cuenta
+    cuenta_id, correo, password, aportado_por, pais_cuenta = cuenta
     if marcar_cuenta_reclamada(cuenta_id, user.id):
         quitar_creditos(user.id, costo)
-        liberar_creditos_aportador(cuenta_id)
-        recompensa_aportador = COSTES_CUENTAS.get(plataforma, {}).get("aportar", 1)
         datos = obtener_usuario(user.id)
         creditos_restantes = datos[7] if datos else 0
         texto = (
             f"🎉 <b>¡Cuenta Reclamada!</b>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"➤ <b>Plataforma:</b> {plataforma}\n"
+            f"➤ <b>País:</b> {pais_cuenta}\n"
             f"➤ <b>Correo:</b> <code>{correo}</code>\n"
             f"➤ <b>Contraseña:</b> <code>{password}</code>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"💰 <b>-{costo} créditos</b> gastados\n"
+            f"💰 <b>-{costo} créditos cuenta</b> gastados\n"
             f"💎 <b>Créditos restantes:</b> {creditos_restantes}\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             f"⚠️ <i>Si la cuenta no funciona, usa /reportar</i>"
@@ -1524,9 +1650,9 @@ async def reclamar_plataforma_selected(update: Update, context: ContextTypes.DEF
                 text=f"🔔 <b>Tu cuenta fue reclamada</b>\n"
                      f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
                      f"➤ <b>Plataforma:</b> {plataforma}\n"
+                     f"➤ <b>País:</b> {pais_cuenta}\n"
                      f"➤ <b>Correo:</b> <code>{correo}</code>\n"
                      f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-                     f"💰 <b>+{recompensa_aportador} crédito(s) liberados</b>\n"
                      f"🎁 Gracias por aportar.",
                 parse_mode='HTML'
             )
@@ -1594,9 +1720,7 @@ async def reportar_cuenta_selected(update: Update, context: ContextTypes.DEFAULT
             f"➤ <b>Plataforma:</b> {plataforma}\n"
             f"➤ <b>Correo:</b> <code>{correo}</code>\n"
             f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-            f"El admin revisará el caso. Si se confirma que la cuenta es inválida, "
-            f"recuperarás tus créditos y el aportador los perderá.\n"
-            f"<i>Mientras tanto, la cuenta queda en disputa.</i>",
+            f"El admin revisará el caso.",
             parse_mode='HTML'
         )
         hist_b = contar_reportes_usuario(user.id)
@@ -1623,7 +1747,98 @@ async def reportar_cuenta_selected(update: Update, context: ContextTypes.DEFAULT
     else:
         await query.edit_message_text("❌ Error al crear el reporte.")
 
-# ============ ADMIN RESOLVER REPORTES ============
+# ============ ADMIN VERIFICAR CUENTA ============
+async def admin_verificar_cuenta(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query; await query.answer()
+    if not es_admin(update.effective_user.id):
+        return await query.answer("❌ No permisos.", show_alert=True)
+    data = query.data
+    if data.startswith("admin_verif_ok_"):
+        cuenta_id = int(data.replace("admin_verif_ok_", ""))
+        valida = True
+    elif data.startswith("admin_verif_no_"):
+        cuenta_id = int(data.replace("admin_verif_no_", ""))
+        valida = False
+    else: return
+    try:
+        conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+        c.execute("SELECT plataforma, correo, password, aportado_por, pais_cuenta FROM cuentas_pool WHERE id = ?", (cuenta_id,))
+        row = c.fetchone()
+    except: row = None
+    finally:
+        if 'conn' in locals(): conn.close()
+    if not row:
+        return await query.edit_message_text("❌ Cuenta no encontrada.")
+    plataforma, correo, password, aportado_por, pais_cuenta = row
+    recompensa = COSTES_CUENTAS.get(plataforma, {}).get("aportar", 1)
+    if valida:
+        try:
+            conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+            c.execute("UPDATE cuentas_pool SET estado = 'disponible', verificado_por = ?, fecha_verificacion = ?, creditos_liberados = 1 WHERE id = ?",
+                      (update.effective_user.id, datetime.now().isoformat(), cuenta_id))
+            c.execute("UPDATE usuarios SET creditos = creditos + ? WHERE id = ?", (recompensa, aportado_por))
+            conn.commit()
+        except: pass
+        finally:
+            if 'conn' in locals(): conn.close()
+        await query.edit_message_text(
+            f"✅ <b>Cuenta verificada</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Plataforma:</b> {plataforma}\n"
+            f"➤ <b>País:</b> {pais_cuenta}\n"
+            f"➤ <b>Correo:</b> <code>{correo}</code>\n"
+            f"➤ <b>Estado:</b> Disponible en el pool\n"
+            f"➤ <b>Créditos otorgados:</b> +{recompensa} al aportador",
+            parse_mode='HTML'
+        )
+        try:
+            await context.bot.send_message(
+                chat_id=aportado_por,
+                text=f"✅ <b>Tu cuenta fue verificada</b>\n"
+                     f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                     f"➤ <b>Plataforma:</b> {plataforma}\n"
+                     f"➤ <b>País:</b> {pais_cuenta}\n"
+                     f"➤ <b>Correo:</b> <code>{correo}</code>\n"
+                     f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                     f"💰 <b>+{recompensa} crédito(s) cuenta otorgados</b>\n"
+                     f"🎁 Ya está disponible para que otro usuario la reclame.",
+                parse_mode='HTML'
+            )
+        except: pass
+    else:
+        try:
+            conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+            c.execute("UPDATE cuentas_pool SET estado = 'rechazada', verificado_por = ?, fecha_verificacion = ? WHERE id = ?",
+                      (update.effective_user.id, datetime.now().isoformat(), cuenta_id))
+            conn.commit()
+        except: pass
+        finally:
+            if 'conn' in locals(): conn.close()
+        await query.edit_message_text(
+            f"❌ <b>Cuenta rechazada</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Plataforma:</b> {plataforma}\n"
+            f"➤ <b>País:</b> {pais_cuenta}\n"
+            f"➤ <b>Correo:</b> <code>{correo}</code>\n"
+            f"➤ <b>Estado:</b> Rechazada\n"
+            f"➤ <b>Créditos:</b> No otorgados",
+            parse_mode='HTML'
+        )
+        try:
+            await context.bot.send_message(
+                chat_id=aportado_por,
+                text=f"❌ <b>Tu cuenta fue rechazada</b>\n"
+                     f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                     f"➤ <b>Plataforma:</b> {plataforma}\n"
+                     f"➤ <b>País:</b> {pais_cuenta}\n"
+                     f"➤ <b>Correo:</b> <code>{correo}</code>\n"
+                     f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                     f"⚠️ La cuenta no pasó la verificación.\n"
+                     f"💰 No se otorgaron créditos.",
+                parse_mode='HTML'
+            )
+        except: pass
+
 async def admin_resolver_reporte(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query; await query.answer()
     if not es_admin(update.effective_user.id):
@@ -1731,6 +1946,117 @@ async def admin_resolver_reporte(update: Update, context: ContextTypes.DEFAULT_T
             )
         except: pass
 
+# ============ CREAR KEY / CLAIM ============
+async def crearkey_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not es_owner(user.id):
+        return await update.message.reply_text("❌ Solo el Owner puede usar este comando.")
+    if not context.args or len(context.args) < 3:
+        return await update.message.reply_text(
+            "❌ Uso: <code>/crearkey DÍAS_VIP CRÉDITOS_CUENTA CRÉDITOS_GATE</code>\n\n"
+            "Ejemplos:\n"
+            "<code>/crearkey 30 500 100</code>\n"
+            "<code>/crearkey 0 0 50</code>",
+            parse_mode='HTML'
+        )
+    try:
+        dias_vip = int(context.args[0])
+        creditos_cuenta = int(context.args[1])
+        creditos_gate = int(context.args[2])
+    except ValueError:
+        return await update.message.reply_text("❌ Los parámetros deben ser números enteros.")
+    if dias_vip < 0 or creditos_cuenta < 0 or creditos_gate < 0:
+        return await update.message.reply_text("❌ No puedes dar valores negativos.")
+    key = crear_key(dias_vip, creditos_cuenta, creditos_gate, user.id)
+    if key:
+        await update.message.reply_text(
+            f"✅ <b>Key creada correctamente</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"🔑 <b>Key:</b> <code>{key}</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Días VIP:</b> {dias_vip}\n"
+            f"➤ <b>Créditos cuenta:</b> {creditos_cuenta}\n"
+            f"➤ <b>Créditos gate:</b> {creditos_gate}\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"💡 El usuario la canjea con:\n"
+            f"<code>/claim {key}</code>",
+            parse_mode='HTML'
+        )
+    else:
+        await update.message.reply_text("❌ Error al crear la key. Intenta de nuevo.")
+
+async def claim_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if esta_baneado(user.id):
+        return await update.message.reply_text("🚫 Estás baneado.")
+    if not check_rate_limit(user.id):
+        return await update.message.reply_text("⏳ Ve más despacio.")
+    if not context.args:
+        return await update.message.reply_text(
+            "❌ Uso: <code>/claim KEY</code>\n\n"
+            "Ejemplo: <code>/claim SUKUNA-A3F9-B2C1</code>",
+            parse_mode='HTML'
+        )
+    key = context.args[0].strip().upper()
+    datos_key = obtener_key(key)
+    if not datos_key:
+        return await update.message.reply_text("❌ Key inválida o no existe.")
+    key_id, dias_vip, creditos_cuenta, creditos_gate, estado, usada_por = datos_key
+    if estado == 'usada':
+        return await update.message.reply_text("⚠️ Esta key ya fue canjeada.")
+    datos = obtener_usuario(user.id)
+    if not datos:
+        registrar_usuario(user.id, user.first_name, f"@{user.username}" if user.username else "N/A")
+    if dias_vip > 0:
+        try:
+            conn = sqlite3.connect('bot_stats.db'); c = conn.cursor()
+            fecha_exp = (datetime.now() + timedelta(days=dias_vip)).strftime("%Y-%m-%d %H:%M:%S")
+            c.execute("UPDATE usuarios SET es_vip = 1, fecha_expiracion = ? WHERE id = ?", (fecha_exp, user.id))
+            conn.commit()
+        except: pass
+        finally:
+            if 'conn' in locals(): conn.close()
+    if creditos_cuenta > 0:
+        agregar_creditos(user.id, creditos_cuenta)
+    if creditos_gate > 0:
+        agregar_creditos_gate(user.id, creditos_gate)
+    marcar_key_usada(key_id, user.id)
+    datos_actualizados = obtener_usuario(user.id)
+    creditos_actuales = datos_actualizados[7] if datos_actualizados else 0
+    creditos_gate_actuales = datos_actualizados[9] if datos_actualizados and len(datos_actualizados) > 9 else 0
+    texto = (
+        f"🎉 <b>¡Key canjeada correctamente!</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"🔑 <b>Key:</b> <code>{key}</code>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+    )
+    if dias_vip > 0:
+        texto += f"⭐ <b>VIP:</b> +{dias_vip} días\n"
+    if creditos_cuenta > 0:
+        texto += f"💰 <b>Créditos cuenta:</b> +{creditos_cuenta}\n"
+    if creditos_gate > 0:
+        texto += f"🔓 <b>Créditos gate:</b> +{creditos_gate}\n"
+    texto += (
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"📊 <b>Estado actual:</b>\n"
+        f"➤ Créditos cuenta: {creditos_actuales}\n"
+        f"➤ Créditos gate: {creditos_gate_actuales}"
+    )
+    await update.message.reply_text(texto, parse_mode='HTML')
+    try:
+        await context.bot.send_message(
+            chat_id=OWNER_ID,
+            text=f"🔔 <b>Key canjeada</b>\n"
+                 f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+                 f"➤ <b>Key:</b> <code>{key}</code>\n"
+                 f"➤ <b>Usuario:</b> <a href='tg://user?id={user.id}'>{user.first_name}</a> (ID: <code>{user.id}</code>)\n"
+                 f"➤ <b>VIP:</b> +{dias_vip} días\n"
+                 f"➤ <b>Créditos cuenta:</b> +{creditos_cuenta}\n"
+                 f"➤ <b>Créditos gate:</b> +{creditos_gate}",
+            parse_mode='HTML'
+        )
+    except: pass
+
 # ============ COMANDOS BÁSICOS ============
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
@@ -1742,6 +2068,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else: rango, color = "👤 Free", "⚪"
     datos = obtener_usuario(user.id)
     creditos = datos[7] if datos else 0
+    creditos_gate = datos[9] if datos and len(datos) > 9 else 0
     caption = (
         f"╔══════════════════════════════╗\n"
         f"║   🌸 <b>{NOMBRE_BOT.upper()}</b> 🌸   ║\n"
@@ -1750,7 +2077,8 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
         f"🆔 <b>ID:</b> <code>{user.id}</code>\n"
         f"{color} <b>Rango:</b> {rango}\n"
-        f"💎 <b>Créditos:</b> <code>{creditos}</code>\n"
+        f"💰 <b>Créditos cuenta:</b> <code>{creditos}</code>\n"
+        f"🔓 <b>Créditos gate:</b> <code>{creditos_gate}</code>\n"
         f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n\n"
         f"🚀 <b>¿Qué puedes hacer?</b>\n"
         f"➤ Generar tarjetas · Consultar BIN\n"
@@ -1769,7 +2097,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmds_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
-    caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 27\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.7 ⚡️"
+    caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 30\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.8 ⚡️"
     keyboard = [
         [InlineKeyboardButton("⚡ Gateways", callback_data='menu_gateways'), InlineKeyboardButton("⚙️ Tools", callback_data='menu_tools')],
         [InlineKeyboardButton("📰 References ↗", url="https://t.me/tu_canal"), InlineKeyboardButton("🆓 Free Group ↗", url="https://t.me/tu_grupo")],
@@ -1781,10 +2109,22 @@ async def cmds_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def me_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
-    datos = obtener_usuario(user.id) or (user.id, user.first_name, "N/A", 0, 0, 0, "N/A", 0, "N/A")
-    uid, nombre, username, es_vip_val, baneado, crds, expiracion, creditos, ultimo_diario = datos
+    datos = obtener_usuario(user.id) or (user.id, user.first_name, "N/A", 0, 0, 0, "N/A", 0, "N/A", 0)
+    uid, nombre, username, es_vip_val, baneado, crds, expiracion, creditos, ultimo_diario, creditos_gate = datos
     rol = "FUNDADOR" if es_owner(uid) else "ADMIN" if es_admin(uid) else "USER"
-    texto = f"🦾 <b>{NOMBRE_BOT} | User Info</b> ⛈\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔘 <b>User:</b> {nombre} (<code>{uid}</code>)\n🔘 <b>Username:</b> {username}\n🔘 <b>Plan:</b> PREMIUM | Role: {rol}\n🔘 <b>Status:</b> {'BANNED 🚫' if baneado else 'ACTIVE 🟢'}\n🔘 <b>Créditos:</b> {creditos}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 <b>Bot Version:</b> 1.7 ⛈"
+    texto = (
+        f"🦾 <b>{NOMBRE_BOT} | User Info</b> ⛈\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"🔘 <b>User:</b> {nombre} (<code>{uid}</code>)\n"
+        f"🔘 <b>Username:</b> {username}\n"
+        f"🔘 <b>Plan:</b> {'PREMIUM ⭐' if es_vip_val else 'FREE'} | Role: {rol}\n"
+        f"🔘 <b>Status:</b> {'BANNED 🚫' if baneado else 'ACTIVE 🟢'}\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"💰 <b>Créditos cuenta:</b> {creditos}\n"
+        f"🔓 <b>Créditos gate:</b> {creditos_gate}\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"🔥 <b>Bot Version:</b> 1.8 ⛈"
+    )
     await update.message.reply_text(texto, parse_mode='HTML')
 
 async def daily_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1799,13 +2139,13 @@ async def daily_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         c.execute("UPDATE usuarios SET ultimo_diario = ? WHERE id = ?", (datetime.now().strftime("%Y-%m-%d"), user.id))
         conn.commit(); conn.close()
     except: pass
-    await update.message.reply_text("✅ Has reclamado **10 créditos**.")
+    await update.message.reply_text("✅ Has reclamado **10 créditos cuenta**.")
 
 async def buyvip_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     datos = obtener_usuario(user.id)
-    if not datos or datos[7] < 100: return await update.message.reply_text(f"❌ Necesitas 100 créditos.")
+    if not datos or datos[7] < 100: return await update.message.reply_text(f"❌ Necesitas 100 créditos cuenta.")
     quitar_creditos(user.id, 100); cambiar_vip(user.id, 1)
     await update.message.reply_text("👑 ¡Felicidades! Has comprado VIP por 1 día.")
 
@@ -1937,26 +2277,58 @@ async def bin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def check_gratis_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
-    if not context.args or len(context.args[0].split('|')) != 4: return await update.message.reply_text("❌ Uso: `.check_gratis NUM|MES|AÑO|CVV`")
+    datos = obtener_usuario(user.id)
+    creditos_gate = datos[9] if datos and len(datos) > 9 else 0
+    if creditos_gate < 1:
+        return await update.message.reply_text("❌ Necesitas al menos 1 crédito de gate. Canjea una key con /claim")
+    if not context.args or len(context.args[0].split('|')) != 4:
+        return await update.message.reply_text("❌ Uso: `.check_gratis NUM|MES|AÑO|CVV`")
     p = context.args[0].split('|')
-    texto = f"🦾 <b>{NOMBRE_BOT} | Validación</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Número:</b> <code>{p[0]}</code>\n➤ <b>Resultado:</b> {'✅ VÁLIDA' if luhn_check(limpiar_numero(p[0])) else '❌ INVÁLIDA'}\n➤ <b>Tipo:</b> {detectar_tipo(limpiar_numero(p[0]))}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>"
+    quitar_creditos_gate(user.id, 1)
+    texto = (
+        f"🦾 <b>{NOMBRE_BOT} | Validación</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"➤ <b>Número:</b> <code>{p[0]}</code>\n"
+        f"➤ <b>Resultado:</b> {'✅ VÁLIDA' if luhn_check(limpiar_numero(p[0])) else '❌ INVÁLIDA'}\n"
+        f"➤ <b>Tipo:</b> {detectar_tipo(limpiar_numero(p[0]))}\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"💎 <b>Créditos gate restantes:</b> {creditos_gate - 1}"
+    )
     await update.message.reply_text(texto, parse_mode='HTML')
 
 async def mss1_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if esta_baneado(user.id): return await update.message.reply_text("🚫 Estás baneado.")
     if not check_rate_limit(user.id): return await update.message.reply_text("⏳ Límite alcanzado.")
+    datos = obtener_usuario(user.id)
+    creditos_gate = datos[9] if datos and len(datos) > 9 else 0
+    if creditos_gate < 1:
+        return await update.message.reply_text("❌ Necesitas al menos 1 crédito de gate. Canjea una key con /claim")
     tarjetas = []
-    if update.message.reply_to_message: tarjetas.extend(re.findall(r'(\d{15,16}\|\d{1,2}\|\d{2,4}\|\d{3,4})', update.message.reply_to_message.text or ""))
-    if context.args: tarjetas.extend(re.findall(r'(\d{15,16}\|\d{1,2}\|\d{2,4}\|\d{3,4})', " ".join(context.args)))
-    if not tarjetas: return await update.message.reply_text("❌ Responde a un mensaje o escribe tarjetas.")
+    if update.message.reply_to_message:
+        tarjetas.extend(re.findall(r'(\d{15,16}\|\d{1,2}\|\d{2,4}\|\d{3,4})', update.message.reply_to_message.text or ""))
+    if context.args:
+        tarjetas.extend(re.findall(r'(\d{15,16}\|\d{1,2}\|\d{2,4}\|\d{3,4})', " ".join(context.args)))
+    if not tarjetas:
+        return await update.message.reply_text("❌ Responde a un mensaje o escribe tarjetas.")
     tarjetas = list(set(tarjetas))[:50]
     msg = await update.message.reply_text(f"⏳ Verificando {len(tarjetas)}...")
     lives = [t for t in tarjetas if luhn_check(t.split('|')[0])]
-    for l in lives: guardar_live(l, user.id)
-    texto = f"🦾 <b>{NOMBRE_BOT} | Masivo</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n✅ <b>LIVES ({len(lives)}):</b>\n"
-    for l in lives: texto += f"`{l}`\n"
-    texto += f"\n❌ <b>DEAD:</b> {len(tarjetas)-len(lives)}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>"
+    for l in lives:
+        guardar_live(l, user.id)
+    quitar_creditos_gate(user.id, 1)
+    texto = (
+        f"🦾 <b>{NOMBRE_BOT} | Masivo</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"✅ <b>LIVES ({len(lives)}):</b>\n"
+    )
+    for l in lives:
+        texto += f"`{l}`\n"
+    texto += (
+        f"\n❌ <b>DEAD:</b> {len(tarjetas) - len(lives)}\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"💎 <b>Créditos gate restantes:</b> {creditos_gate - 1}"
+    )
     await msg.edit_text(texto, parse_mode='HTML')
 
 async def mislives_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1984,8 +2356,19 @@ async def owner_panel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         c.execute("SELECT COUNT(*) FROM usuarios WHERE es_vip=1"); vips = c.fetchone()[0]
         conn.close()
     except: pass
-    caption = f"👑 <b>{NOMBRE_BOT} | Fundador Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n👥 Usuarios: <b>{total}</b>\n⭐ VIPs: <b>{vips}</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>"
-    keyboard = [[InlineKeyboardButton("👥 Gestionar Usuarios", callback_data='admin_users_0')], [InlineKeyboardButton("📢 Broadcast", callback_data='admin_broadcast')], [InlineKeyboardButton("🚫 Cerrar", callback_data='btn_back_main')]]
+    caption = (
+        f"👑 <b>{NOMBRE_BOT} | Fundador Panel</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"👥 Usuarios: <b>{total}</b>\n"
+        f"⭐ VIPs: <b>{vips}</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━</code>"
+    )
+    keyboard = [
+        [InlineKeyboardButton("👥 Gestionar Usuarios", callback_data='admin_users_0')],
+        [InlineKeyboardButton("🔑 Generar Keys", callback_data='admin_keys_menu')],
+        [InlineKeyboardButton("📢 Broadcast", callback_data='admin_broadcast')],
+        [InlineKeyboardButton("🚫 Cerrar", callback_data='btn_back_main')]
+    ]
     try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
     except: await query.message.reply_text(caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
 
@@ -2033,6 +2416,139 @@ async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await context.bot.send_message(uid, f"📢 <b>ADMIN:</b>\n\n{msg}", parse_mode='HTML'); exitos += 1; await asyncio.sleep(0.1)
         except: fallos += 1
     await msg_espera.edit_text(f"✅ **Broadcast finalizado.**\n📬 Enviados: {exitos}\n❌ Fallidos: {fallos}")
+
+# ============ PANEL DE KEYS ============
+async def admin_keys_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query; await query.answer()
+    if not es_admin(update.effective_user.id):
+        return await query.answer("❌ No permisos.", show_alert=True)
+    caption = (
+        f"🔑 <b>{NOMBRE_BOT} | Panel de Keys</b>\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"➤ Selecciona el tipo de key que quieres crear:\n"
+        f"<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        f"⭐ <b>VIP + Créditos</b> → días VIP + créditos cuenta\n"
+        f"💰 <b>Solo Créditos</b> → solo créditos cuenta\n"
+        f"🔓 <b>Solo Gate</b> → solo créditos gate\n"
+        f"🎁 <b>Key completa</b> → días VIP + créditos cuenta + créditos gate"
+    )
+    keyboard = [
+        [InlineKeyboardButton("⭐ VIP + Créditos", callback_data='admin_key_vip')],
+        [InlineKeyboardButton("💰 Solo Créditos", callback_data='admin_key_creditos')],
+        [InlineKeyboardButton("🔓 Solo Gate", callback_data='admin_key_gate')],
+        [InlineKeyboardButton("🎁 Key completa", callback_data='admin_key_completa')],
+        [InlineKeyboardButton("🔙 Volver", callback_data='owner_panel')]
+    ]
+    try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+    except: await query.message.reply_text(caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+
+async def admin_key_selected(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query; await query.answer()
+    if not es_admin(update.effective_user.id):
+        return await query.answer("❌ No permisos.", show_alert=True)
+    tipo = query.data.replace("admin_key_", "")
+    context.user_data['key_tipo'] = tipo
+    context.user_data['key_paso'] = 'esperando_valores'
+    
+    if tipo == 'vip':
+        texto = (
+            f"⭐ <b>Crear Key VIP + Créditos</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ Envía los valores en formato:\n"
+            f"<code>DÍAS_VIP CRÉDITOS_CUENTA</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"<b>Ejemplo:</b> <code>30 500</code>\n"
+            f"<i>Escribe los valores en el chat.</i>"
+        )
+    elif tipo == 'creditos':
+        texto = (
+            f"💰 <b>Crear Key Solo Créditos</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ Envía los valores en formato:\n"
+            f"<code>CRÉDITOS_CUENTA</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"<b>Ejemplo:</b> <code>500</code>\n"
+            f"<i>Escribe los valores en el chat.</i>"
+        )
+    elif tipo == 'gate':
+        texto = (
+            f"🔓 <b>Crear Key Solo Gate</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ Envía los valores en formato:\n"
+            f"<code>CRÉDITOS_GATE</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"<b>Ejemplo:</b> <code>100</code>\n"
+            f"<i>Escribe los valores en el chat.</i>"
+        )
+    elif tipo == 'completa':
+        texto = (
+            f"🎁 <b>Crear Key Completa</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ Envía los valores en formato:\n"
+            f"<code>DÍAS_VIP CRÉDITOS_CUENTA CRÉDITOS_GATE</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"<b>Ejemplo:</b> <code>30 500 100</code>\n"
+            f"<i>Escribe los valores en el chat.</i>"
+        )
+    else:
+        return await query.edit_message_text("❌ Tipo inválido.")
+    
+    try: await query.edit_message_text(texto, parse_mode='HTML')
+    except: await query.message.reply_text(texto, parse_mode='HTML')
+
+async def admin_key_recibir_valores(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not es_admin(user.id): return False
+    if context.user_data.get('key_paso') != 'esperando_valores': return False
+    tipo = context.user_data.get('key_tipo')
+    texto = update.message.text.strip()
+    partes = texto.split()
+    try:
+        if tipo == 'vip':
+            if len(partes) != 2: raise ValueError()
+            dias_vip, creditos_cuenta, creditos_gate = int(partes[0]), int(partes[1]), 0
+        elif tipo == 'creditos':
+            if len(partes) != 1: raise ValueError()
+            dias_vip, creditos_cuenta, creditos_gate = 0, int(partes[0]), 0
+        elif tipo == 'gate':
+            if len(partes) != 1: raise ValueError()
+            dias_vip, creditos_cuenta, creditos_gate = 0, 0, int(partes[0])
+        elif tipo == 'completa':
+            if len(partes) != 3: raise ValueError()
+            dias_vip, creditos_cuenta, creditos_gate = int(partes[0]), int(partes[1]), int(partes[2])
+        else:
+            return False
+        if dias_vip < 0 or creditos_cuenta < 0 or creditos_gate < 0:
+            raise ValueError()
+    except:
+        await update.message.reply_text("❌ Formato inválido. Intenta de nuevo o pulsa /cmds para cancelar.")
+        return True
+    
+    key = crear_key(dias_vip, creditos_cuenta, creditos_gate, user.id)
+    context.user_data['key_paso'] = None
+    context.user_data['key_tipo'] = None
+    
+    if key:
+        texto_resp = (
+            f"✅ <b>Key creada correctamente</b>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"🔑 <b>Key:</b> <code>{key}</code>\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"➤ <b>Días VIP:</b> {dias_vip}\n"
+            f"➤ <b>Créditos cuenta:</b> {creditos_cuenta}\n"
+            f"➤ <b>Créditos gate:</b> {creditos_gate}\n"
+            f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+            f"💡 El usuario la canjea con:\n"
+            f"<code>/claim {key}</code>"
+        )
+        kb = [
+            [InlineKeyboardButton("🔄 Crear otra", callback_data='admin_keys_menu')],
+            [InlineKeyboardButton("🔙 Volver al panel", callback_data='owner_panel')]
+        ]
+        await update.message.reply_text(texto_resp, reply_markup=InlineKeyboardMarkup(kb), parse_mode='HTML')
+    else:
+        await update.message.reply_text("❌ Error al crear la key. Intenta de nuevo.")
+    return True
 
 # ============ BOTONES ============
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2114,8 +2630,15 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try: await query.message.delete()
         except: pass
 
+    elif query.data.startswith('admin_verif_ok_') or query.data.startswith('admin_verif_no_'):
+        await admin_verificar_cuenta(update, context)
     elif query.data.startswith('admin_report_ok_') or query.data.startswith('admin_report_no_'):
         await admin_resolver_reporte(update, context)
+
+    elif query.data == 'admin_keys_menu':
+        await admin_keys_menu(update, context)
+    elif query.data.startswith('admin_key_') and query.data != 'admin_keys_menu':
+        await admin_key_selected(update, context)
 
     elif query.data == 'btn_regen_dir':
         codigo = ultima_dir.get(user.id)
@@ -2218,6 +2741,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "2️⃣4️⃣ `/aportar` - Aportar cuenta al pool\n"
             "2️⃣5️⃣ `/reclamar` - Reclamar cuenta disponible\n"
             "2️⃣6️⃣ `/reportar` - Reportar cuenta inválida\n"
+            "2️⃣7️⃣ `/crearkey` - Crear key (Owner)\n"
+            "2️⃣8️⃣ `/claim` - Canjear key\n"
             "<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n"
             "💡 <i>Página 2 de 2</i>"
         )
@@ -2226,7 +2751,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except: pass
 
     elif query.data == 'btn_back_main':
-        caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 27\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.7 ⚡️"
+        caption = f"🦾 <b>{NOMBRE_BOT} | Command Panel</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n⚪ Gateways: 4 | Tools: 30\n⚪ Api Status: Online ✅\n<code>━━━━━━━━━━━━━━━━━━━━━━</code>\n🔥 Bot Version: 1.8 ⚡️"
         keyboard = [[InlineKeyboardButton("⚡ Gateways", callback_data='menu_gateways'), InlineKeyboardButton("⚙️ Tools", callback_data='menu_tools')], [InlineKeyboardButton("📈 Updates ↗", url="https://t.me/tu_canal")]]
         if es_admin(user.id): keyboard.append([InlineKeyboardButton("👑 Panel de Control", callback_data='owner_panel')])
         try: await query.message.edit_caption(caption=caption, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
@@ -2278,18 +2803,28 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'aportar': await aportar_cmd(update, context)
         elif cmd == 'reclamar': await reclamar_cmd(update, context)
         elif cmd == 'reportar': await reportar_cmd(update, context)
+        elif cmd == 'crearkey': await crearkey_cmd(update, context)
+        elif cmd == 'claim': await claim_cmd(update, context)
         else: await update.message.reply_text("❌ Comando no reconocido. Usa /cmds para ver la lista.")
         return
 
-    # ============ FLUJO DE APORTAR (texto libre) ============
+    if context.user_data.get('key_paso') == 'esperando_valores':
+        if await admin_key_recibir_valores(update, context):
+            return
+
     flujo = context.user_data.get('flujo')
     if flujo and flujo.get('tipo') == 'aportar':
-        if flujo.get('paso') == 'esperando_correo':
-            await aportar_recibir_correo(update, context)
-            return
+        if flujo.get('paso') == 'esperando_pais':
+            await aportar_recibir_pais(update, context); return
+        elif flujo.get('paso') == 'esperando_correo':
+            await aportar_recibir_correo(update, context); return
         elif flujo.get('paso') == 'esperando_password':
-            await aportar_recibir_password(update, context)
-            return
+            await aportar_recibir_password(update, context); return
+
+    chat_id = update.effective_chat.id
+    if chat_id in captchas_pendientes:
+        await recibir_captcha(update, context)
+        return
 
 # ============ ARRANQUE ============
 async def post_init(application: Application) -> None:
@@ -2297,10 +2832,8 @@ async def post_init(application: Application) -> None:
     bucle_principal = asyncio.get_running_loop()
     asyncio.create_task(descargar_worker())
     asyncio.create_task(monitor_nuevos_numeros(application))
-    asyncio.create_task(liberar_creditos_antiguos())
     print("✅ Worker de descargas iniciado.")
     print("✅ Monitor de números iniciado.")
-    print("✅ Liberador de créditos iniciado.")
     print("✅ Bucle principal guardado.")
 
 def main():
@@ -2345,10 +2878,12 @@ def main():
     app.add_handler(CommandHandler("aportar", aportar_cmd))
     app.add_handler(CommandHandler("reclamar", reclamar_cmd))
     app.add_handler(CommandHandler("reportar", reportar_cmd))
+    app.add_handler(CommandHandler("crearkey", crearkey_cmd))
+    app.add_handler(CommandHandler("claim", claim_cmd))
     app.add_handler(CommandHandler("broadcast", broadcast))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, recibir_captcha))
-    print("🌸 Bot Sukuna Chk iniciado (Versión 41.7 - Pool con botones + créditos + reportes).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 41.8 - Pool con país + verificación + keys + doble crédito).")
     try:
         app.run_polling()
     except Exception as e:
