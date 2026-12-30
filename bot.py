@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 BOT DE TELEGRAM - SUKUNA CHK
-Versión 41.4 - Fixes de estabilidad, botones, Chromium y SMS
+Versión 41.5 - /gen solo genera tarjetas que pasan Luhn (como /mass1)
 """
 
 import re
@@ -308,7 +308,7 @@ def generar_tarjetas(cant, bin_p, mes, año, cvv, solo_luhn=True):
     """
     res = []
     intentos = 0
-    max_intentos = cant * 20  # límite para evitar bucles infinitos
+    max_intentos = cant * 20
 
     while len(res) < cant and intentos < max_intentos:
         intentos += 1
@@ -323,7 +323,6 @@ def generar_tarjetas(cant, bin_p, mes, año, cvv, solo_luhn=True):
         else:
             n = bin_p + ''.join(str(random.randint(0, 9)) for _ in range(16 - len(bin_p))) if len(bin_p) < 16 else bin_p[:16]
 
-        # Calcular dígito verificador Luhn
         total = sum(
             (int(d) * 2 - 9 if int(d) * 2 > 9 else int(d) * 2) if i % 2 == 1 else int(d)
             for i, d in enumerate(n[::-1])
@@ -332,7 +331,6 @@ def generar_tarjetas(cant, bin_p, mes, año, cvv, solo_luhn=True):
 
         tarjeta = f"{n}|{m}|{a}|{c_v}"
 
-        # FIX: solo agregar si pasa Luhn
         if solo_luhn:
             if luhn_check(n):
                 res.append(tarjeta)
@@ -392,7 +390,6 @@ async def verificar_red_ignorant(numero_completo, plataforma):
         loop = asyncio.get_running_loop()
         def run_ignorant():
             try:
-                # FIX: verificar que el CLI exista antes de llamarlo
                 if not shutil.which("ignorant"):
                     return False
                 resultado = subprocess.run(
@@ -405,7 +402,6 @@ async def verificar_red_ignorant(numero_completo, plataforma):
     except: return False
 
 def _cancelar_sesion_sms(user_id):
-    """FIX: helper para cancelar sesión SMS previa de forma segura"""
     sesion_previa = sesiones_sms.pop(user_id, None)
     if sesion_previa and sesion_previa.get("task") and not sesion_previa["task"].done():
         sesion_previa["task"].cancel()
@@ -575,7 +571,6 @@ async def sms_country_selected(update: Update, context: ContextTypes.DEFAULT_TYP
     except Exception as e: await query.edit_message_text(f"❌ Error: {e}")
 
 async def escuchar_sms(update, context, numero, plataforma, pais, tiempo_inicio, user_id):
-    # FIX: usar chat_id explícito en lugar de update.effective_chat
     chat_id = update.effective_chat.id if hasattr(update, 'effective_chat') and update.effective_chat else sesiones_sms.get(user_id, {}).get("chat_id")
     if not chat_id: return
     client = TempNumberClient()
@@ -701,7 +696,7 @@ async def sms_todos_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text(texto, parse_mode='HTML')
 
-# ============ MONITOR DE NÚMEROS (RECOLECCIÓN HORARIA) ============
+# ============ MONITOR DE NÚMEROS ============
 async def monitor_nuevos_numeros(app):
     await asyncio.sleep(10)
     ultimo_reporte = time.time()
@@ -799,7 +794,6 @@ def cerrar_driver(driver):
     except: pass
 
 def _detectar_chromium():
-    """FIX: helper para detectar Chromium antes de ChromeDriverManager"""
     candidatos = ["/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"]
     for c in candidatos:
         if os.path.exists(c): return c
@@ -829,7 +823,6 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
         from webdriver_manager.chrome import ChromeDriverManager
         from webdriver_manager.core.os_manager import ChromeType
 
-        # FIX: detectar Chromium ANTES de ChromeDriverManager
         chromium_path = _detectar_chromium()
         if not chromium_path:
             send("❌ <b>Error: No se encontró el navegador Chromium en el servidor.</b>")
@@ -848,8 +841,6 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
         options.add_argument('--disable-dev-shm-usage')
         options.add_argument('--disable-gpu')
         options.add_argument('--window-size=1280,800')
-
-        # FIX: optimizaciones de memoria (sin --single-process que causa crashes)
         options.add_argument('--disable-extensions')
         options.add_argument('--disable-software-rasterizer')
         options.add_argument('--disable-features=VizDisplayCompositor')
@@ -871,12 +862,9 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
             send("❌ <b>Error: Amazon tardó demasiado en cargar (Timeout).</b>\nEs probable que la IP del servidor esté bloqueada o el servidor esté lento.")
             return
 
-        # FIX: WebDriverWait más largo (20s)
         wait = WebDriverWait(driver, 20)
 
-        # 1. Verificar Captcha
         if "Sorry, we just need to make sure" in driver.page_source or "introduce los caracteres" in driver.page_source.lower():
-            # FIX: usar tempfile en lugar de cwd
             fd, captcha_path = tempfile.mkstemp(suffix=".png", prefix=f"captcha_{chat_id}_")
             os.close(fd)
             try:
@@ -921,7 +909,6 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
 
         send("⏳ Llenando formulario...")
 
-        # 2. Llenar formulario
         wait.until(EC.presence_of_element_located((By.ID, "ap_customer_name"))).send_keys(f"{nombre} {apellido}")
 
         try:
@@ -946,7 +933,6 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
         send("⏳ Esperando SMS de Amazon...")
         time.sleep(5)
 
-        # 3. Esperar OTP
         otp_code = None
         intentos_sms = 0
         while intentos_sms < 12:
@@ -969,7 +955,6 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
             send("❌ <b>No llegó el SMS a tiempo.</b>")
             return
 
-        # 4. Ingresar OTP
         send(f"⏳ SMS recibido (OTP: {otp_code}). Verificando...")
         try:
             campo_otp = wait.until(EC.presence_of_element_located((By.ID, "auth-mfa-otpcode")))
@@ -977,7 +962,6 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
             driver.find_element(By.ID, "auth-signin-button").click()
             time.sleep(5)
 
-            # 5. Extraer cookies
             cookies = driver.get_cookies()
             cookie_string = "; ".join([f"{c['name']}={c['value']}" for c in cookies])
             cerrar_driver(driver)
@@ -1005,7 +989,6 @@ def proceso_selenium_amazon(update, context, client, numero_amazon, num_amazon_l
         cerrar_driver(driver)
         send(f"❌ Error crítico: {e}")
     finally:
-        # FIX: limpiar captcha si quedó
         if captcha_path and os.path.exists(captcha_path):
             try: os.remove(captcha_path)
             except: pass
@@ -1620,7 +1603,6 @@ async def admin_toggle_vip(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def broadcast(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not es_admin(update.effective_user.id) or not context.args: return await update.message.reply_text("❌ Uso: `/broadcast <msg>`")
-    # FIX: escapar HTML del mensaje del admin
     msg = html.escape(' '.join(context.args))
     msg_espera = await update.message.reply_text("⏳ Enviando...")
     us = []
@@ -1689,27 +1671,31 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try: await query.message.delete()
         except: pass
 
+    elif query.data == 'btn_regen_dir':
+        codigo = ultima_dir.get(user.id)
+        if not codigo: return await query.message.reply_text("❌ Usa .dir primero.")
+        await ejecutar_generacion_dir(update, context, user, codigo, None)
     elif query.data == 'btn_regen':
-    datos = ultimo_gen.get(user.id)
-    if not datos: return await query.message.reply_text("❌ Usa .gen primero.")
-    partes = datos["arg"].split('|')
-    # FIX: regenerar SOLO tarjetas que pasan Luhn
-    tarjetas = generar_tarjetas(
-        datos["cantidad"],
-        partes[0],
-        partes[1] if len(partes) > 1 else None,
-        partes[2] if len(partes) > 2 else None,
-        partes[3] if len(partes) > 3 else None,
-        solo_luhn=True
-    )
-    if not tarjetas:
-        return await query.message.reply_text("❌ No se pudieron generar tarjetas válidas.")
-    info_bin = consultar_bin(limpiar_numero(partes[0])[:6])
-    texto = f"<a href='tg://user?id={user.id}'>{user.first_name}</a>\n<code>.gen {datos['arg']}</code>\n⚡ <b>{NOMBRE_BOT} | CC Generator</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
-    for t in tarjetas: texto += f"<code>{t}</code>\n"
-    texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {limpiar_numero(partes[0])[:6]}\n➤ <b>Info:</b> {info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Issuer:</b> {info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
-    try: await query.message.edit_text(texto, reply_markup=query.message.reply_markup, parse_mode='HTML')
-    except: await query.message.reply_text(texto, parse_mode='HTML'), parse_mode='HTML')
+        datos = ultimo_gen.get(user.id)
+        if not datos: return await query.message.reply_text("❌ Usa .gen primero.")
+        partes = datos["arg"].split('|')
+        # FIX: regenerar SOLO tarjetas que pasan Luhn
+        tarjetas = generar_tarjetas(
+            datos["cantidad"],
+            partes[0],
+            partes[1] if len(partes) > 1 else None,
+            partes[2] if len(partes) > 2 else None,
+            partes[3] if len(partes) > 3 else None,
+            solo_luhn=True
+        )
+        if not tarjetas:
+            return await query.message.reply_text("❌ No se pudieron generar tarjetas válidas.")
+        info_bin = consultar_bin(limpiar_numero(partes[0])[:6])
+        texto = f"<a href='tg://user?id={user.id}'>{user.first_name}</a>\n<code>.gen {datos['arg']}</code>\n⚡ <b>{NOMBRE_BOT} | CC Generator</b>\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n"
+        for t in tarjetas: texto += f"<code>{t}</code>\n"
+        texto += f"<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n➤ <b>Bin:</b> {limpiar_numero(partes[0])[:6]}\n➤ <b>Info:</b> {info_bin.get('scheme', 'N/A').upper() if info_bin else 'N/A'}\n➤ <b>Issuer:</b> {info_bin.get('bank', 'N/A').upper() if info_bin else 'N/A'}\n<code>━━━━━━━━━━━━━━━━━━━━━━━</code>\n〰️ <b>Req By:</b> {get_rango(user.id, user.first_name)}"
+        try: await query.message.edit_text(texto, reply_markup=query.message.reply_markup, parse_mode='HTML')
+        except: await query.message.reply_text(texto, parse_mode='HTML')
 
     elif query.data.startswith('audio_'):
         key = query.data.replace('audio_', '')
@@ -1850,7 +1836,6 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif cmd == 'amz_cookie': await amz_cookie_cmd(update, context)
         elif cmd == 'sms_nuevos': await sms_nuevos_cmd(update, context)
         elif cmd == 'sms_todos': await sms_todos_cmd(update, context)
-        # FIX: feedback para comandos desconocidos
         else:
             await update.message.reply_text("❌ Comando no reconocido. Usa /cmds para ver la lista.")
 
@@ -1911,7 +1896,7 @@ def main():
 
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, recibir_captcha))
 
-    print("🌸 Bot Sukuna Chk iniciado (Versión 41.4 - Fixes aplicados).")
+    print("🌸 Bot Sukuna Chk iniciado (Versión 41.5 - /gen con filtro Luhn).")
     try:
         app.run_polling()
     except Exception as e:
